@@ -2,6 +2,34 @@
 
 ## Version 7.2
 
+### Version 7.2.3.33 - 2026-12-01
+
+#### Security
+-   Upgraded SLF4J from 2.0.13 to 2.0.17.
+-   Upgraded Logback from 1.3.16 to 1.5.38, as 1.3.x is EOL; API unaffected, but
+    for clients that run Logback's socket server, place Janino on the classpath,
+    or let their Logback configuration file be written by others, fixes:
+    -   CVE-2026-1225
+    -   CVE-2026-9828
+    -   CVE-2026-10532
+    -   CVE-2026-13006
+
+#### Changed
+-   Switched client version header key from `User-Agent` to `X-Kinetica-Client`.
+
+#### Deprecated
+-   `getUserAgent()`, `buildUserAgent()` and `HEADER_USER_AGENT`, which name a
+    header the API no longer sets; use `getClientHeader()`,
+    `buildClientHeader()` and `HEADER_CLIENT`.  The deprecated methods return
+    the `X-Kinetica-Client` value until they are removed.
+
+#### Fixed
+-   Distributed key lookups given a sort option or given no key or expression
+    now go to the head node instead of erroring out.
+-   Distributed key lookups on a replicated table are now pinned to a
+    randomly-chosen rank after the first read.
+
+
 ### Version 7.2.3.32 - 2026-11-18
 
 #### Changed
@@ -578,9 +606,14 @@
 
 ### Version 7.2.3.15 - 2026.03.22
 
+#### Security
+-   Upgraded Logback from 1.3.15 to 1.3.16; API unaffected, as the flaw needs
+    the Janino library and the Spring Framework on the classpath and the API
+    ships neither, but for clients that have both, fixes:
+    -   CVE-2025-11226
+
 #### Changed
 -   Made error handling within the file handling API more consistent.
--   Upgraded Logback library to 1.3.16.
 
 
 ### Version 7.2.3.14 - 2026.03.02

@@ -1225,7 +1225,9 @@ public abstract class GPUdbBase implements AutoCloseable {
 
         /**
          * Sets a client program name and version, which will be prepended to
-         * the {@code User-Agent} header sent with each request.
+         * the {@code X-Kinetica-Client} header sent with each request, by
+         * which the client program and this API identify themselves to the
+         * server.
          *
          * Pass {@code null} for {@code clientName} to clear any previously-set
          * client info.
@@ -2795,11 +2797,11 @@ public abstract class GPUdbBase implements AutoCloseable {
 
 
     /**
-     * Sanitizes a string for use as an HTTP {@code User-Agent} token by
-     * replacing any character that is not in the RFC 7230 {@code tchar} set
-     * with an underscore.
+     * Sanitizes a string for use as a product token in the
+     * {@code X-Kinetica-Client} header by replacing any character that is not
+     * in the RFC 7230 {@code tchar} set with an underscore.
      */
-    private static String sanitizeUserAgentToken(String value) {
+    private static String sanitizeHeaderToken(String value) {
         if (value == null || value.isEmpty()) {
             return "unknown";
         }
@@ -2808,8 +2810,10 @@ public abstract class GPUdbBase implements AutoCloseable {
 
 
     /**
-     * Builds the {@code User-Agent} string sent with every request.  The base
-     * format is:
+     * Builds the value of the {@code X-Kinetica-Client} header sent with
+     * every request, by which the client program and this API identify
+     * themselves to the server.  It is written as an HTTP {@code User-Agent}
+     * value is; the base format is:
      * <pre>
      *   kinetica-api-java/&lt;api-version&gt; (Java/&lt;java-version&gt;; &lt;os-name&gt;/&lt;os-version&gt;; &lt;os-arch&gt;)
      * </pre>
@@ -2822,8 +2826,8 @@ public abstract class GPUdbBase implements AutoCloseable {
      *   MyApp/1.0 kinetica-api-java/7.2.3.18 (Java/11.0.1; Linux/5.15.0; amd64)
      * </pre>
      */
-    protected String buildUserAgent() {
-        String apiVersion = sanitizeUserAgentToken(getApiVersionHeader());
+    protected String buildClientHeader() {
+        String apiVersion = sanitizeHeaderToken(getApiVersionHeader());
         String javaVersion = System.getProperty("java.version", "unknown");
         String osName = System.getProperty("os.name", "unknown");
         String osVersion = System.getProperty("os.version", "unknown");
@@ -2832,9 +2836,9 @@ public abstract class GPUdbBase implements AutoCloseable {
         StringBuilder sb = new StringBuilder();
 
         if (this.clientName != null && !this.clientName.isEmpty()) {
-            sb.append(sanitizeUserAgentToken(this.clientName));
+            sb.append(sanitizeHeaderToken(this.clientName));
             if (this.clientVersion != null && !this.clientVersion.isEmpty()) {
-                sb.append('/').append(sanitizeUserAgentToken(this.clientVersion));
+                sb.append('/').append(sanitizeHeaderToken(this.clientVersion));
             }
             sb.append(' ');
         }
@@ -2849,20 +2853,49 @@ public abstract class GPUdbBase implements AutoCloseable {
 
 
     /**
-     * Returns the {@code User-Agent} header value currently sent with each
-     * request from this client.
+     * Builds the value of the {@code X-Kinetica-Client} header.  Use
+     * {@link #buildClientHeader()}; the header that value is sent in is no
+     * longer {@code User-Agent}.
      *
-     * @return the User-Agent string
+     * @deprecated  since 7.2.3.33; use {@link #buildClientHeader()}
      */
+    @Deprecated(since = "7.2.3.33", forRemoval = true)
+    protected String buildUserAgent() {
+        return buildClientHeader();
+    }
+
+
+    /**
+     * Returns the {@code X-Kinetica-Client} header value currently sent with
+     * each request from this client, by which the client program and this
+     * API identify themselves to the server.
+     *
+     * @return the client header value
+     */
+    public String getClientHeader() {
+        return this.httpHeaders.get(HEADER_CLIENT);
+    }
+
+
+    /**
+     * Returns the value by which this client identifies itself to the
+     * server.  It is sent in the {@code X-Kinetica-Client} header, not in
+     * {@code User-Agent}; use {@link #getClientHeader()}.
+     *
+     * @return the client header value
+     *
+     * @deprecated  since 7.2.3.33; use {@link #getClientHeader()}
+     */
+    @Deprecated(since = "7.2.3.33", forRemoval = true)
     public String getUserAgent() {
-        return this.httpHeaders.get(HEADER_USER_AGENT);
+        return getClientHeader();
     }
 
 
     /**
      * Returns the client program name (the name portion of the leading product
-     * token of the {@code User-Agent} header), or {@code null} if none has
-     * been set.  Set via {@link Options#setClientInfo(String, String)} prior
+     * token of the {@code X-Kinetica-Client} header), or {@code null} if none
+     * has been set.  Set via {@link Options#setClientInfo(String, String)} prior
      * to constructing the client.
      *
      * @return the client name, or {@code null}
@@ -2876,8 +2909,8 @@ public abstract class GPUdbBase implements AutoCloseable {
 
     /**
      * Returns the client program version (the version portion of the leading
-     * product token of the {@code User-Agent} header), or {@code null} if
-     * none has been set.  Set via
+     * product token of the {@code X-Kinetica-Client} header), or {@code null}
+     * if none has been set.  Set via
      * {@link Options#setClientInfo(String, String)} prior to constructing
      * the client.
      *
@@ -2989,15 +3022,25 @@ public abstract class GPUdbBase implements AutoCloseable {
     protected static final String HEADER_HA_SYNC_MODE  = "X-Kinetica-Group";
     protected static final String HEADER_AUTHORIZATION = "Authorization";
     protected static final String HEADER_CONTENT_TYPE  = "Content-type";
-    protected static final String HEADER_USER_AGENT    = "User-Agent";
+    protected static final String HEADER_CLIENT        = "X-Kinetica-Client";
     protected static final String HEADER_SESSION       = "X-Kinetica-Session";
+
+    /**
+     * The API no longer sets this header; it identifies itself in
+     * {@link #HEADER_CLIENT}.  The HTTP client's own {@code User-Agent} is
+     * sent, and a caller may set the header as any other.
+     *
+     * @deprecated  since 7.2.3.33; use {@link #HEADER_CLIENT}
+     */
+    @Deprecated(since = "7.2.3.33", forRemoval = true)
+    protected static final String HEADER_USER_AGENT    = "User-Agent";
 
     // Headers that are read-only once the connection has been created
     protected static final String[] PROTECTED_HEADERS = new String[]{
         HEADER_HA_SYNC_MODE,
         HEADER_AUTHORIZATION,
         HEADER_CONTENT_TYPE,
-        HEADER_USER_AGENT,
+        HEADER_CLIENT,
         HEADER_SESSION
     };
 
@@ -3012,8 +3055,8 @@ public abstract class GPUdbBase implements AutoCloseable {
     private static final java.lang.ref.Cleaner SESSION_CLEANER = java.lang.ref.Cleaner.create();
 
     /**
-     * The program name reported in the {@code User-Agent} HTTP header sent with
-     * every request.
+     * The program name by which this API identifies itself in the
+     * {@code X-Kinetica-Client} HTTP header sent with every request.
      */
     public static final String USER_AGENT_PROGRAM_NAME = "kinetica-api-java";
 
@@ -3757,11 +3800,11 @@ public abstract class GPUdbBase implements AutoCloseable {
         // Remove the protected Http headers if any (which are in the array PROTECTED_HEADERS)
         removeProtectedHttpHeaders();
 
-        // Install the default User-Agent header.  Must happen AFTER
-        // removeProtectedHttpHeaders() since User-Agent is a protected header.
+        // Install the client identification header.  Must happen AFTER
+        // removeProtectedHttpHeaders(), since it is a protected header.
         this.clientName    = this.options.getClientName();
         this.clientVersion = this.options.getClientVersion();
-        this.httpHeaders.put(HEADER_USER_AGENT, buildUserAgent());
+        this.httpHeaders.put(HEADER_CLIENT, buildClientHeader());
 
         // Save various options
         this.useSnappy            = checkSnappy(this.options.getUseSnappy());
@@ -6603,7 +6646,7 @@ public abstract class GPUdbBase implements AutoCloseable {
 
 
         if (response == null || response.size() == 0 )
-            throw new GPUdbException("Empty response from server gettting JSON records");
+            throw new GPUdbException("Empty response from server getting JSON records");
 
         if( !"OK".equals(response.get("status")))
             throw new GPUdbException("Error getting JSON records: " + response.get("message"));

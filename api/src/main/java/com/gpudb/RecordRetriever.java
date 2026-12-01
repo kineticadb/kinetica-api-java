@@ -884,6 +884,26 @@ public class RecordRetriever<T> {
 
 
     /**
+     * Whether the retriever's options ask the server to sort the records a
+     * lookup returns:  a non-empty {@code sort_by}, or a non-empty
+     * {@code order_by} for a read by column.  A worker rank does not sort,
+     * and refuses a request that asks, so such a lookup is sent through the
+     * head node, and no rank is pinned for it.  A sort order given with no
+     * sort column, or a sort column given empty, asks for nothing.
+     */
+    private boolean sorts() {
+        Map<String, String> options = this.options;
+        if ( options == null )
+            return false;
+        String sortBy = options.get( GetRecordsRequest.Options.SORT_BY );
+        if ( sortBy != null && !sortBy.isEmpty() )
+            return true;
+        String orderBy = options.get( GetRecordsByColumnRequest.Options.ORDER_BY );
+        return orderBy != null && !orderBy.isEmpty();
+    }  // end sorts
+
+
+    /**
      * Returns the URL of the worker rank at the given index.
      *
      * Validates both ends of the contract: an index past the end of the worker
@@ -1023,6 +1043,9 @@ public class RecordRetriever<T> {
      *            retrieves all records from the table via the head rank
      *   </li>
      * </ul>
+     * A lookup whose options ask the server to sort the records -- a
+     * {@code sort_by}, or an {@code order_by} for a read by column -- is
+     * always made via the head rank, which sorts; the worker ranks do not.
      *
      * @param keyValues   the key values to use for the lookup; these must
      *                    correspond to either the explicit or implicit shard
@@ -1065,6 +1088,9 @@ public class RecordRetriever<T> {
      *            retrieves all records from the table via the head rank
      *   </li>
      * </ul>
+     * A lookup whose options ask the server to sort the records -- a
+     * {@code sort_by}, or an {@code order_by} for a read by column -- is
+     * always made via the head rank, which sorts; the worker ranks do not.
      *
      * @param keyValues   the key values to use for the lookup; these must
      *                    correspond to either the explicit or implicit shard
@@ -1104,7 +1130,12 @@ public class RecordRetriever<T> {
         // lookup then goes wherever the state it was routed against said, which
         // is consistent, rather than to a destination assembled from both.
         final Routing routing = this.routing;
-        boolean doWorkerLookup = routing.multiHeadEnabled;
+        // A lookup that asks for a sort goes through the head node, which
+        // sorts; the worker ranks do not.  A page already pinned to a rank
+        // keeps it, so a sort set partway through a lookup fails loudly at
+        // the rank rather than silently reordering the pages that remain.
+        boolean doWorkerLookup = routing.multiHeadEnabled
+                                 && ( pinnedWorker != null || !sorts() );
         String compositeExpression = expression;
         boolean keyValuesSpecified = keyValues != null && !keyValues.isEmpty();
 
@@ -1356,7 +1387,9 @@ public class RecordRetriever<T> {
      *
      * @return            the lookup, to iterate over once
      *
-     * @throws GPUdbException if no worker rank is live to take the lookup
+     * @throws GPUdbException declared for a check made when the lookup is
+     *                        made; none is made at present, and a failure to
+     *                        read the lookup is raised where it is read
      */
     public Lookup lookup(List<Object> keyValues, String expression, int pageSize) throws GPUdbException {
         return new Lookup( keyValues, expression, pageSize );
@@ -1384,9 +1417,9 @@ public class RecordRetriever<T> {
      * pass.
      * <p>
      * On a replicated table every page is taken from one worker rank, drawn
-     * at random when the lookup is made:  each rank holds the whole table in
-     * an order of its own, so a page from another rank could repeat or skip
-     * records.  A lookup made with {@link RecordRetriever#getByKey(List, String, long)}
+     * at random when the first page is read:  each rank holds the whole table
+     * in an order of its own, so a page from another rank could repeat or
+     * skip records.  A lookup made with {@link RecordRetriever#getByKey(List, String, long)}
      * and an offset has no such identity -- one call cannot know whether the
      * next is its next page -- so those send every call with one expression
      * to one rank per retriever; a lookup made here is spread over the ranks
@@ -1401,8 +1434,8 @@ public class RecordRetriever<T> {
         private final List<Object> keyValues;
         private final String expression;
         private final long pageSize;
-        private final Routing routing;
-        private final URL worker;
+        private Routing routing;
+        private URL worker;
 
         private List<T> page = Collections.emptyList();
         private int position = 0;
@@ -1412,20 +1445,10 @@ public class RecordRetriever<T> {
         private long total = -1;
         private boolean iterated = false;
 
-        private Lookup( List<Object> keyValues, String expression, int pageSize ) throws GPUdbException {
+        private Lookup( List<Object> keyValues, String expression, int pageSize ) {
             this.keyValues = keyValues;
             this.expression = expression;
             this.pageSize = (pageSize > 0) ? pageSize : GPUdbBase.END_OF_SET;
-            this.routing = RecordRetriever.this.routing;
-
-            // The rank is drawn here, once, where a replicated table is looked
-            // up through the workers; a sharded table's rank is the key's, and
-            // a lookup with neither keys nor expression goes to the head node
-            boolean replicatedWorkerLookup = this.routing.multiHeadEnabled
-                    && RecordRetriever.this.tableReplicated
-                    && ( (keyValues != null && !keyValues.isEmpty())
-                         || (expression != null && !expression.isEmpty()) );
-            this.worker = replicatedWorkerLookup ? randomLiveWorkerUrl( this.routing ) : null;
         }
 
         /**
@@ -1441,6 +1464,23 @@ public class RecordRetriever<T> {
         }
 
         private void readPage() throws GPUdbException {
+            // The rank is drawn with the first page, once, where a replicated
+            // table is looked up through the workers; a sharded table's rank
+            // is the key's, a lookup with neither keys nor expression goes to
+            // the head node, and so does one that asks for a sort.  Drawn
+            // here rather than when the lookup is made, a routing rebuild
+            // before the first read does not fail a lookup that has read
+            // nothing
+            if ( !this.started ) {
+                this.routing = RecordRetriever.this.routing;
+                boolean replicatedWorkerLookup = this.routing.multiHeadEnabled
+                        && RecordRetriever.this.tableReplicated
+                        && !RecordRetriever.this.sorts()
+                        && ( (this.keyValues != null && !this.keyValues.isEmpty())
+                             || (this.expression != null && !this.expression.isEmpty()) );
+                this.worker = replicatedWorkerLookup ? randomLiveWorkerUrl( this.routing ) : null;
+            }
+
             // A rank drawn for this lookup is only right against the routing
             // state it was drawn from
             if ( this.worker != null && RecordRetriever.this.routing != this.routing )
@@ -1521,6 +1561,9 @@ public class RecordRetriever<T> {
      *            retrieves all records from the table via the head rank
      *   </li>
      * </ul>
+     * A lookup whose options ask the server to sort the records -- a
+     * {@code sort_by}, or an {@code order_by} for a read by column -- is
+     * always made via the head rank, which sorts; the worker ranks do not.
      *
      * @param columns     The requested columns (which can include expressions)
      *                    being requested.  May use "*" for all columns.
@@ -1565,6 +1608,9 @@ public class RecordRetriever<T> {
      *            retrieves all records from the table via the head rank
      *   </li>
      * </ul>
+     * A lookup whose options ask the server to sort the records -- a
+     * {@code sort_by}, or an {@code order_by} for a read by column -- is
+     * always made via the head rank, which sorts; the worker ranks do not.
      *
      * @param columns     The requested columns (which can include expressions)
      *                    being requested.  May use "*" for all columns.
@@ -1590,7 +1636,9 @@ public class RecordRetriever<T> {
         // lookup then goes wherever the state it was routed against said, which
         // is consistent, rather than to a destination assembled from both.
         final Routing routing = this.routing;
-        boolean doWorkerLookup = routing.multiHeadEnabled;
+        // A lookup that asks for a sort goes through the head node, which
+        // sorts; the worker ranks do not
+        boolean doWorkerLookup = routing.multiHeadEnabled && !sorts();
         String compositeExpression = expression;
         boolean keyValuesSpecified = keyValues != null && !keyValues.isEmpty();
 
@@ -1598,7 +1646,7 @@ public class RecordRetriever<T> {
         {
             // Use head rank if table is [randomly] sharded and no keys are given,
             //   or if the table is replicated and no expression (or keys) is given.
-            if (!this.tableReplicated)
+            if (!this.tableReplicated || expression == null || expression.isEmpty())
                 doWorkerLookup = false;
         } else {
             // Eliminate the case where key values are given, but the table has no

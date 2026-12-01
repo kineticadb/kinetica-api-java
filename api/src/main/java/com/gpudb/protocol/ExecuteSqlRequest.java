@@ -111,10 +111,12 @@ public class ExecuteSqlRequest implements IndexedRecord {
         public static final String FALSE = "false";
 
         /**
-         * If {@link Options#TRUE TRUE}, enables the use of distributed joins
-         * in servicing the given query.  Any query requiring a distributed
-         * join will succeed, though hints can be used in the query to change
-         * the distribution of the source data to allow the query to succeed.
+         * [DEPRECATED--please use {@link Options#DISTRIBUTED_OPERATIONS
+         * DISTRIBUTED_OPERATIONS} instead] If {@link Options#TRUE TRUE},
+         * enables the use of distributed joins in servicing the given query.
+         * Any query requiring a distributed join will succeed, though hints
+         * can be used in the query to change the distribution of the source
+         * data to allow the query to succeed.
          * Supported values:
          * <ul>
          *     <li>{@link Options#TRUE TRUE}
@@ -125,11 +127,26 @@ public class ExecuteSqlRequest implements IndexedRecord {
         public static final String DISTRIBUTED_JOINS = "distributed_joins";
 
         /**
+         * Controls whether distributed operations (resharding, replication)
+         * can be used by the query planner to service the given query.
+         * <p>
          * If {@link Options#TRUE TRUE}, enables the use of distributed
-         * operations in servicing the given query.  Any query requiring a
-         * distributed join will succeed, though hints can be used in the query
-         * to change the distribution of the source data to allow the query to
-         * succeed.
+         * operations in servicing the given query. The planner may
+         * redistribute data among the cluster's ranks, either resharding it on
+         * the needed columns or replicating it, so that operations on data
+         * that is not already distributed compatibly can run.  This applies to
+         * joins between tables that are not sharded on their join columns, or
+         * that mix sharded and replicated tables, and to set operations
+         * (UNION, INTERSECT, EXCEPT) over inputs with differing distributions.
+         * It also lets the planner shard intermediate results, such as
+         * aggregations on their grouping columns, to reduce the data that
+         * later steps of the query must move.
+         * <p>
+         * If {@link Options#FALSE FALSE}, no data is redistributed, and any
+         * query requiring a distributed join or set operation will fail; hints
+         * can be used in the query to change the distribution of the source
+         * data to allow the query to succeed.  This option has no effect when
+         * the data being queried is in a single shard.
          * Supported values:
          * <ul>
          *     <li>{@link Options#TRUE TRUE}
@@ -422,13 +439,15 @@ public class ExecuteSqlRequest implements IndexedRecord {
      *                         The default value is {@link Options#FALSE
      *                         FALSE}.
      *                     <li>{@link Options#DISTRIBUTED_JOINS
-     *                         DISTRIBUTED_JOINS}: If {@link Options#TRUE
-     *                         TRUE}, enables the use of distributed joins in
-     *                         servicing the given query.  Any query requiring
-     *                         a distributed join will succeed, though hints
-     *                         can be used in the query to change the
-     *                         distribution of the source data to allow the
-     *                         query to succeed.
+     *                         DISTRIBUTED_JOINS}: [DEPRECATED--please use
+     *                         {@link Options#DISTRIBUTED_OPERATIONS
+     *                         DISTRIBUTED_OPERATIONS} instead] If {@link
+     *                         Options#TRUE TRUE}, enables the use of
+     *                         distributed joins in servicing the given query.
+     *                         Any query requiring a distributed join will
+     *                         succeed, though hints can be used in the query
+     *                         to change the distribution of the source data to
+     *                         allow the query to succeed.
      *                         Supported values:
      *                         <ul>
      *                             <li>{@link Options#TRUE TRUE}
@@ -437,13 +456,32 @@ public class ExecuteSqlRequest implements IndexedRecord {
      *                         The default value is {@link Options#FALSE
      *                         FALSE}.
      *                     <li>{@link Options#DISTRIBUTED_OPERATIONS
-     *                         DISTRIBUTED_OPERATIONS}: If {@link Options#TRUE
-     *                         TRUE}, enables the use of distributed operations
-     *                         in servicing the given query.  Any query
-     *                         requiring a distributed join will succeed,
-     *                         though hints can be used in the query to change
-     *                         the distribution of the source data to allow the
-     *                         query to succeed.
+     *                         DISTRIBUTED_OPERATIONS}: Controls whether
+     *                         distributed operations (resharding, replication)
+     *                         can be used by the query planner to service the
+     *                         given query.  If {@link Options#TRUE TRUE},
+     *                         enables the use of distributed operations in
+     *                         servicing the given query. The planner may
+     *                         redistribute data among the cluster's ranks,
+     *                         either resharding it on the needed columns or
+     *                         replicating it, so that operations on data that
+     *                         is not already distributed compatibly can run.
+     *                         This applies to joins between tables that are
+     *                         not sharded on their join columns, or that mix
+     *                         sharded and replicated tables, and to set
+     *                         operations (UNION, INTERSECT, EXCEPT) over
+     *                         inputs with differing distributions.  It also
+     *                         lets the planner shard intermediate results,
+     *                         such as aggregations on their grouping columns,
+     *                         to reduce the data that later steps of the query
+     *                         must move.  If {@link Options#FALSE FALSE}, no
+     *                         data is redistributed, and any query requiring a
+     *                         distributed join or set operation will fail;
+     *                         hints can be used in the query to change the
+     *                         distribution of the source data to allow the
+     *                         query to succeed.  This option has no effect
+     *                         when the data being queried is in a single
+     *                         shard.
      *                         Supported values:
      *                         <ul>
      *                             <li>{@link Options#TRUE TRUE}
@@ -727,13 +765,15 @@ public class ExecuteSqlRequest implements IndexedRecord {
      *                         The default value is {@link Options#FALSE
      *                         FALSE}.
      *                     <li>{@link Options#DISTRIBUTED_JOINS
-     *                         DISTRIBUTED_JOINS}: If {@link Options#TRUE
-     *                         TRUE}, enables the use of distributed joins in
-     *                         servicing the given query.  Any query requiring
-     *                         a distributed join will succeed, though hints
-     *                         can be used in the query to change the
-     *                         distribution of the source data to allow the
-     *                         query to succeed.
+     *                         DISTRIBUTED_JOINS}: [DEPRECATED--please use
+     *                         {@link Options#DISTRIBUTED_OPERATIONS
+     *                         DISTRIBUTED_OPERATIONS} instead] If {@link
+     *                         Options#TRUE TRUE}, enables the use of
+     *                         distributed joins in servicing the given query.
+     *                         Any query requiring a distributed join will
+     *                         succeed, though hints can be used in the query
+     *                         to change the distribution of the source data to
+     *                         allow the query to succeed.
      *                         Supported values:
      *                         <ul>
      *                             <li>{@link Options#TRUE TRUE}
@@ -742,13 +782,32 @@ public class ExecuteSqlRequest implements IndexedRecord {
      *                         The default value is {@link Options#FALSE
      *                         FALSE}.
      *                     <li>{@link Options#DISTRIBUTED_OPERATIONS
-     *                         DISTRIBUTED_OPERATIONS}: If {@link Options#TRUE
-     *                         TRUE}, enables the use of distributed operations
-     *                         in servicing the given query.  Any query
-     *                         requiring a distributed join will succeed,
-     *                         though hints can be used in the query to change
-     *                         the distribution of the source data to allow the
-     *                         query to succeed.
+     *                         DISTRIBUTED_OPERATIONS}: Controls whether
+     *                         distributed operations (resharding, replication)
+     *                         can be used by the query planner to service the
+     *                         given query.  If {@link Options#TRUE TRUE},
+     *                         enables the use of distributed operations in
+     *                         servicing the given query. The planner may
+     *                         redistribute data among the cluster's ranks,
+     *                         either resharding it on the needed columns or
+     *                         replicating it, so that operations on data that
+     *                         is not already distributed compatibly can run.
+     *                         This applies to joins between tables that are
+     *                         not sharded on their join columns, or that mix
+     *                         sharded and replicated tables, and to set
+     *                         operations (UNION, INTERSECT, EXCEPT) over
+     *                         inputs with differing distributions.  It also
+     *                         lets the planner shard intermediate results,
+     *                         such as aggregations on their grouping columns,
+     *                         to reduce the data that later steps of the query
+     *                         must move.  If {@link Options#FALSE FALSE}, no
+     *                         data is redistributed, and any query requiring a
+     *                         distributed join or set operation will fail;
+     *                         hints can be used in the query to change the
+     *                         distribution of the source data to allow the
+     *                         query to succeed.  This option has no effect
+     *                         when the data being queried is in a single
+     *                         shard.
      *                         Supported values:
      *                         <ul>
      *                             <li>{@link Options#TRUE TRUE}
@@ -1166,12 +1225,13 @@ public class ExecuteSqlRequest implements IndexedRecord {
      *             <li>{@link Options#FALSE FALSE}
      *         </ul>
      *         The default value is {@link Options#FALSE FALSE}.
-     *     <li>{@link Options#DISTRIBUTED_JOINS DISTRIBUTED_JOINS}: If {@link
-     *         Options#TRUE TRUE}, enables the use of distributed joins in
-     *         servicing the given query.  Any query requiring a distributed
-     *         join will succeed, though hints can be used in the query to
-     *         change the distribution of the source data to allow the query to
-     *         succeed.
+     *     <li>{@link Options#DISTRIBUTED_JOINS DISTRIBUTED_JOINS}:
+     *         [DEPRECATED--please use {@link Options#DISTRIBUTED_OPERATIONS
+     *         DISTRIBUTED_OPERATIONS} instead] If {@link Options#TRUE TRUE},
+     *         enables the use of distributed joins in servicing the given
+     *         query.  Any query requiring a distributed join will succeed,
+     *         though hints can be used in the query to change the distribution
+     *         of the source data to allow the query to succeed.
      *         Supported values:
      *         <ul>
      *             <li>{@link Options#TRUE TRUE}
@@ -1179,11 +1239,25 @@ public class ExecuteSqlRequest implements IndexedRecord {
      *         </ul>
      *         The default value is {@link Options#FALSE FALSE}.
      *     <li>{@link Options#DISTRIBUTED_OPERATIONS DISTRIBUTED_OPERATIONS}:
-     *         If {@link Options#TRUE TRUE}, enables the use of distributed
-     *         operations in servicing the given query.  Any query requiring a
-     *         distributed join will succeed, though hints can be used in the
-     *         query to change the distribution of the source data to allow the
-     *         query to succeed.
+     *         Controls whether distributed operations (resharding,
+     *         replication) can be used by the query planner to service the
+     *         given query.  If {@link Options#TRUE TRUE}, enables the use of
+     *         distributed operations in servicing the given query. The planner
+     *         may redistribute data among the cluster's ranks, either
+     *         resharding it on the needed columns or replicating it, so that
+     *         operations on data that is not already distributed compatibly
+     *         can run.  This applies to joins between tables that are not
+     *         sharded on their join columns, or that mix sharded and
+     *         replicated tables, and to set operations (UNION, INTERSECT,
+     *         EXCEPT) over inputs with differing distributions.  It also lets
+     *         the planner shard intermediate results, such as aggregations on
+     *         their grouping columns, to reduce the data that later steps of
+     *         the query must move.  If {@link Options#FALSE FALSE}, no data is
+     *         redistributed, and any query requiring a distributed join or set
+     *         operation will fail; hints can be used in the query to change
+     *         the distribution of the source data to allow the query to
+     *         succeed.  This option has no effect when the data being queried
+     *         is in a single shard.
      *         Supported values:
      *         <ul>
      *             <li>{@link Options#TRUE TRUE}
@@ -1384,12 +1458,13 @@ public class ExecuteSqlRequest implements IndexedRecord {
      *             <li>{@link Options#FALSE FALSE}
      *         </ul>
      *         The default value is {@link Options#FALSE FALSE}.
-     *     <li>{@link Options#DISTRIBUTED_JOINS DISTRIBUTED_JOINS}: If {@link
-     *         Options#TRUE TRUE}, enables the use of distributed joins in
-     *         servicing the given query.  Any query requiring a distributed
-     *         join will succeed, though hints can be used in the query to
-     *         change the distribution of the source data to allow the query to
-     *         succeed.
+     *     <li>{@link Options#DISTRIBUTED_JOINS DISTRIBUTED_JOINS}:
+     *         [DEPRECATED--please use {@link Options#DISTRIBUTED_OPERATIONS
+     *         DISTRIBUTED_OPERATIONS} instead] If {@link Options#TRUE TRUE},
+     *         enables the use of distributed joins in servicing the given
+     *         query.  Any query requiring a distributed join will succeed,
+     *         though hints can be used in the query to change the distribution
+     *         of the source data to allow the query to succeed.
      *         Supported values:
      *         <ul>
      *             <li>{@link Options#TRUE TRUE}
@@ -1397,11 +1472,25 @@ public class ExecuteSqlRequest implements IndexedRecord {
      *         </ul>
      *         The default value is {@link Options#FALSE FALSE}.
      *     <li>{@link Options#DISTRIBUTED_OPERATIONS DISTRIBUTED_OPERATIONS}:
-     *         If {@link Options#TRUE TRUE}, enables the use of distributed
-     *         operations in servicing the given query.  Any query requiring a
-     *         distributed join will succeed, though hints can be used in the
-     *         query to change the distribution of the source data to allow the
-     *         query to succeed.
+     *         Controls whether distributed operations (resharding,
+     *         replication) can be used by the query planner to service the
+     *         given query.  If {@link Options#TRUE TRUE}, enables the use of
+     *         distributed operations in servicing the given query. The planner
+     *         may redistribute data among the cluster's ranks, either
+     *         resharding it on the needed columns or replicating it, so that
+     *         operations on data that is not already distributed compatibly
+     *         can run.  This applies to joins between tables that are not
+     *         sharded on their join columns, or that mix sharded and
+     *         replicated tables, and to set operations (UNION, INTERSECT,
+     *         EXCEPT) over inputs with differing distributions.  It also lets
+     *         the planner shard intermediate results, such as aggregations on
+     *         their grouping columns, to reduce the data that later steps of
+     *         the query must move.  If {@link Options#FALSE FALSE}, no data is
+     *         redistributed, and any query requiring a distributed join or set
+     *         operation will fail; hints can be used in the query to change
+     *         the distribution of the source data to allow the query to
+     *         succeed.  This option has no effect when the data being queried
+     *         is in a single shard.
      *         Supported values:
      *         <ul>
      *             <li>{@link Options#TRUE TRUE}
