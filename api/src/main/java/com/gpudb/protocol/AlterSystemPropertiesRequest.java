@@ -127,7 +127,7 @@ public class AlterSystemPropertiesRequest implements IndexedRecord {
         /**
          * Number of minutes after its last request that a client session is
          * automatically dropped, along with its session temp tables (tables
-         * named #name in SQL).  Use 0 to keep sessions until they are
+         * named "#name" in SQL).  Use 0 to keep sessions until they are
          * explicitly dropped with {@link
          * com.gpudb.GPUdb#dropSession(DropSessionRequest) GPUdb.dropSession}.
          * The default value is '60'. The minimum allowed value is '0'.
@@ -588,7 +588,7 @@ public class AlterSystemPropertiesRequest implements IndexedRecord {
      *                                    minutes after its last request that a
      *                                    client session is automatically
      *                                    dropped, along with its session temp
-     *                                    tables (tables named #name in SQL).
+     *                                    tables (tables named "#name" in SQL).
      *                                    Use 0 to keep sessions until they are
      *                                    explicitly dropped with {@link
      *                                    com.gpudb.GPUdb#dropSession(DropSessionRequest)
@@ -1002,8 +1002,8 @@ public class AlterSystemPropertiesRequest implements IndexedRecord {
      *     <li>{@link PropertyUpdatesMap#SQL_SESSION_IDLE_TIMEOUT
      *         SQL_SESSION_IDLE_TIMEOUT}: Number of minutes after its last
      *         request that a client session is automatically dropped, along
-     *         with its session temp tables (tables named #name in SQL).  Use 0
-     *         to keep sessions until they are explicitly dropped with {@link
+     *         with its session temp tables (tables named "#name" in SQL).  Use
+     *         0 to keep sessions until they are explicitly dropped with {@link
      *         com.gpudb.GPUdb#dropSession(DropSessionRequest)
      *         GPUdb.dropSession}. The default value is '60'. The minimum
      *         allowed value is '0'.
@@ -1254,8 +1254,8 @@ public class AlterSystemPropertiesRequest implements IndexedRecord {
      *     <li>{@link PropertyUpdatesMap#SQL_SESSION_IDLE_TIMEOUT
      *         SQL_SESSION_IDLE_TIMEOUT}: Number of minutes after its last
      *         request that a client session is automatically dropped, along
-     *         with its session temp tables (tables named #name in SQL).  Use 0
-     *         to keep sessions until they are explicitly dropped with {@link
+     *         with its session temp tables (tables named "#name" in SQL).  Use
+     *         0 to keep sessions until they are explicitly dropped with {@link
      *         com.gpudb.GPUdb#dropSession(DropSessionRequest)
      *         GPUdb.dropSession}. The default value is '60'. The minimum
      *         allowed value is '0'.

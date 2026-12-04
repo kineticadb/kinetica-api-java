@@ -3063,7 +3063,7 @@ public abstract class GPUdbBase implements AutoCloseable {
     protected static final String SslErrorMessageFormat = "<%s>.  To fix, either:\n" +
             "* Specify a trust store containing the server's certificate or a CA cert in the server's certificate path\n" +
             "* Skip the certificate check using the bypassSslCertCheck option\n" +
-            "  Examples:  https://docs.kinetica.com/7.2/api/concepts/#https-without-certificate-validation";
+            "  Examples:  https://docs.kinetica.com/content/api/concepts/#https-without-certificate-validation";
 
     // Internal classes
     // ----------------

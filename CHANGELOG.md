@@ -2,6 +2,12 @@
 
 ## Version 7.2
 
+### Version 7.2.3.34 - 2026-12-04
+
+#### Fixed
+-   Links, in comments, to new documentation site
+
+
 ### Version 7.2.3.33 - 2026-12-01
 
 #### Security
