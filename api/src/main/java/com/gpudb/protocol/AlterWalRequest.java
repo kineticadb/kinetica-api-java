@@ -97,8 +97,9 @@ public class AlterWalRequest implements IndexedRecord {
 
         /**
          * Specifies how frequently WAL entries are written with background
-         * sync. This is a global setting and can only be used with the system
-         * {options.table_names} specifier '*'.
+         * sync. This is a global setting, which applies to every table, and
+         * can only be used with the system {options.table_names} specifier
+         * '*'.
          */
         public static final String FLUSH_FREQUENCY = "flush_frequency";
 
@@ -118,8 +119,11 @@ public class AlterWalRequest implements IndexedRecord {
         public static final String FALSE = "false";
 
         /**
-         * If {@link Options#TRUE TRUE} tables with unique WAL settings will be
-         * overridden when applying a system level change.
+         * If {@link Options#TRUE TRUE} a system-level change also changes the
+         * tables whose settings were set for that table, by this endpoint or
+         * by a WAL option when the table was created. Those tables stay marked
+         * as set for the table, so a later system-level change without this
+         * option still leaves them alone.
          * Supported values:
          * <ul>
          *     <li>{@link Options#TRUE TRUE}
@@ -130,9 +134,9 @@ public class AlterWalRequest implements IndexedRecord {
         public static final String OVERRIDE_NON_DEFAULT = "override_non_default";
 
         /**
-         * If {@link Options#TRUE TRUE} tables with unique WAL settings will be
-         * reverted to the current global settings. Cannot be used in
-         * conjunction with any other option.
+         * If {@link Options#TRUE TRUE} the tables take the current system
+         * settings, and later system-level changes reach them again. Cannot be
+         * used in conjunction with any other option.
          * Supported values:
          * <ul>
          *     <li>{@link Options#TRUE TRUE}
@@ -146,7 +150,8 @@ public class AlterWalRequest implements IndexedRecord {
          * If {@link Options#TRUE TRUE} and a system-level change was
          * requested, the system configuration will be written to disk upon
          * successful application of this request. This will commit the changes
-         * from this request and any additional in-memory modifications.
+         * from this request and any additional in-memory modifications. The
+         * settings of the tables are saved regardless.
          * Supported values:
          * <ul>
          *     <li>{@link Options#TRUE TRUE}
@@ -174,7 +179,9 @@ public class AlterWalRequest implements IndexedRecord {
      * Constructs an AlterWalRequest object with the specified parameters.
      *
      * @param tableNames  List of tables to modify. An asterisk changes the
-     *                    system settings.
+     *                    system settings, which a table takes when it is
+     *                    created, and the settings of every table whose
+     *                    settings were not set for that table.
      * @param options  Optional parameters.
      *                 <ul>
      *                     <li>{@link Options#MAX_SEGMENT_SIZE
@@ -202,9 +209,10 @@ public class AlterWalRequest implements IndexedRecord {
      *                         </ul>
      *                     <li>{@link Options#FLUSH_FREQUENCY FLUSH_FREQUENCY}:
      *                         Specifies how frequently WAL entries are written
-     *                         with background sync. This is a global setting
-     *                         and can only be used with the system
-     *                         {options.table_names} specifier '*'.
+     *                         with background sync. This is a global setting,
+     *                         which applies to every table, and can only be
+     *                         used with the system {options.table_names}
+     *                         specifier '*'.
      *                     <li>{@link Options#CHECKSUM CHECKSUM}: If {@link
      *                         Options#TRUE TRUE} each entry will be checked
      *                         against a protective checksum.
@@ -216,8 +224,13 @@ public class AlterWalRequest implements IndexedRecord {
      *                         The default value is {@link Options#TRUE TRUE}.
      *                     <li>{@link Options#OVERRIDE_NON_DEFAULT
      *                         OVERRIDE_NON_DEFAULT}: If {@link Options#TRUE
-     *                         TRUE} tables with unique WAL settings will be
-     *                         overridden when applying a system level change.
+     *                         TRUE} a system-level change also changes the
+     *                         tables whose settings were set for that table,
+     *                         by this endpoint or by a WAL option when the
+     *                         table was created. Those tables stay marked as
+     *                         set for the table, so a later system-level
+     *                         change without this option still leaves them
+     *                         alone.
      *                         Supported values:
      *                         <ul>
      *                             <li>{@link Options#TRUE TRUE}
@@ -227,9 +240,10 @@ public class AlterWalRequest implements IndexedRecord {
      *                         FALSE}.
      *                     <li>{@link Options#RESTORE_SYSTEM_SETTINGS
      *                         RESTORE_SYSTEM_SETTINGS}: If {@link Options#TRUE
-     *                         TRUE} tables with unique WAL settings will be
-     *                         reverted to the current global settings. Cannot
-     *                         be used in conjunction with any other option.
+     *                         TRUE} the tables take the current system
+     *                         settings, and later system-level changes reach
+     *                         them again. Cannot be used in conjunction with
+     *                         any other option.
      *                         Supported values:
      *                         <ul>
      *                             <li>{@link Options#TRUE TRUE}
@@ -243,7 +257,8 @@ public class AlterWalRequest implements IndexedRecord {
      *                         written to disk upon successful application of
      *                         this request. This will commit the changes from
      *                         this request and any additional in-memory
-     *                         modifications.
+     *                         modifications. The settings of the tables are
+     *                         saved regardless.
      *                         Supported values:
      *                         <ul>
      *                             <li>{@link Options#TRUE TRUE}
@@ -259,7 +274,9 @@ public class AlterWalRequest implements IndexedRecord {
     }
 
     /**
-     * List of tables to modify. An asterisk changes the system settings.
+     * List of tables to modify. An asterisk changes the system settings, which
+     * a table takes when it is created, and the settings of every table whose
+     * settings were not set for that table.
      *
      * @return The current value of {@code tableNames}.
      */
@@ -268,7 +285,9 @@ public class AlterWalRequest implements IndexedRecord {
     }
 
     /**
-     * List of tables to modify. An asterisk changes the system settings.
+     * List of tables to modify. An asterisk changes the system settings, which
+     * a table takes when it is created, and the settings of every table whose
+     * settings were not set for that table.
      *
      * @param tableNames  The new value for {@code tableNames}.
      *
@@ -301,8 +320,8 @@ public class AlterWalRequest implements IndexedRecord {
      *         </ul>
      *     <li>{@link Options#FLUSH_FREQUENCY FLUSH_FREQUENCY}: Specifies how
      *         frequently WAL entries are written with background sync. This is
-     *         a global setting and can only be used with the system
-     *         {options.table_names} specifier '*'.
+     *         a global setting, which applies to every table, and can only be
+     *         used with the system {options.table_names} specifier '*'.
      *     <li>{@link Options#CHECKSUM CHECKSUM}: If {@link Options#TRUE TRUE}
      *         each entry will be checked against a protective checksum.
      *         Supported values:
@@ -312,8 +331,11 @@ public class AlterWalRequest implements IndexedRecord {
      *         </ul>
      *         The default value is {@link Options#TRUE TRUE}.
      *     <li>{@link Options#OVERRIDE_NON_DEFAULT OVERRIDE_NON_DEFAULT}: If
-     *         {@link Options#TRUE TRUE} tables with unique WAL settings will
-     *         be overridden when applying a system level change.
+     *         {@link Options#TRUE TRUE} a system-level change also changes the
+     *         tables whose settings were set for that table, by this endpoint
+     *         or by a WAL option when the table was created. Those tables stay
+     *         marked as set for the table, so a later system-level change
+     *         without this option still leaves them alone.
      *         Supported values:
      *         <ul>
      *             <li>{@link Options#TRUE TRUE}
@@ -321,9 +343,9 @@ public class AlterWalRequest implements IndexedRecord {
      *         </ul>
      *         The default value is {@link Options#FALSE FALSE}.
      *     <li>{@link Options#RESTORE_SYSTEM_SETTINGS RESTORE_SYSTEM_SETTINGS}:
-     *         If {@link Options#TRUE TRUE} tables with unique WAL settings
-     *         will be reverted to the current global settings. Cannot be used
-     *         in conjunction with any other option.
+     *         If {@link Options#TRUE TRUE} the tables take the current system
+     *         settings, and later system-level changes reach them again.
+     *         Cannot be used in conjunction with any other option.
      *         Supported values:
      *         <ul>
      *             <li>{@link Options#TRUE TRUE}
@@ -334,7 +356,8 @@ public class AlterWalRequest implements IndexedRecord {
      *         and a system-level change was requested, the system
      *         configuration will be written to disk upon successful
      *         application of this request. This will commit the changes from
-     *         this request and any additional in-memory modifications.
+     *         this request and any additional in-memory modifications. The
+     *         settings of the tables are saved regardless.
      *         Supported values:
      *         <ul>
      *             <li>{@link Options#TRUE TRUE}
@@ -372,8 +395,8 @@ public class AlterWalRequest implements IndexedRecord {
      *         </ul>
      *     <li>{@link Options#FLUSH_FREQUENCY FLUSH_FREQUENCY}: Specifies how
      *         frequently WAL entries are written with background sync. This is
-     *         a global setting and can only be used with the system
-     *         {options.table_names} specifier '*'.
+     *         a global setting, which applies to every table, and can only be
+     *         used with the system {options.table_names} specifier '*'.
      *     <li>{@link Options#CHECKSUM CHECKSUM}: If {@link Options#TRUE TRUE}
      *         each entry will be checked against a protective checksum.
      *         Supported values:
@@ -383,8 +406,11 @@ public class AlterWalRequest implements IndexedRecord {
      *         </ul>
      *         The default value is {@link Options#TRUE TRUE}.
      *     <li>{@link Options#OVERRIDE_NON_DEFAULT OVERRIDE_NON_DEFAULT}: If
-     *         {@link Options#TRUE TRUE} tables with unique WAL settings will
-     *         be overridden when applying a system level change.
+     *         {@link Options#TRUE TRUE} a system-level change also changes the
+     *         tables whose settings were set for that table, by this endpoint
+     *         or by a WAL option when the table was created. Those tables stay
+     *         marked as set for the table, so a later system-level change
+     *         without this option still leaves them alone.
      *         Supported values:
      *         <ul>
      *             <li>{@link Options#TRUE TRUE}
@@ -392,9 +418,9 @@ public class AlterWalRequest implements IndexedRecord {
      *         </ul>
      *         The default value is {@link Options#FALSE FALSE}.
      *     <li>{@link Options#RESTORE_SYSTEM_SETTINGS RESTORE_SYSTEM_SETTINGS}:
-     *         If {@link Options#TRUE TRUE} tables with unique WAL settings
-     *         will be reverted to the current global settings. Cannot be used
-     *         in conjunction with any other option.
+     *         If {@link Options#TRUE TRUE} the tables take the current system
+     *         settings, and later system-level changes reach them again.
+     *         Cannot be used in conjunction with any other option.
      *         Supported values:
      *         <ul>
      *             <li>{@link Options#TRUE TRUE}
@@ -405,7 +431,8 @@ public class AlterWalRequest implements IndexedRecord {
      *         and a system-level change was requested, the system
      *         configuration will be written to disk upon successful
      *         application of this request. This will commit the changes from
-     *         this request and any additional in-memory modifications.
+     *         this request and any additional in-memory modifications. The
+     *         settings of the tables are saved regardless.
      *         Supported values:
      *         <ul>
      *             <li>{@link Options#TRUE TRUE}

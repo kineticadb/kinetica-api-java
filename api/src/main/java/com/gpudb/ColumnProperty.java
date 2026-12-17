@@ -45,6 +45,15 @@ public final class ColumnProperty {
     public static final String UUID = "uuid";
 
     /**
+     * Valid only for 'string' columns.  It represents a 128-bit hash, such as
+     * the result of ki_hash().  Values are written as exactly 32 hex digits,
+     * most significant byte first, with no prefix; in an expression a hash is
+     * written as 0x followed by the 32 hex digits.  Internally, it is stored
+     * as 16 bytes.
+     */
+    public static final String HASH = "hash";
+
+    /**
      * Valid only for 'string' columns.  It represents a SQL type NUMERIC(19,
      * 4) data type.  There can be up to 15 digits before the decimal point and
      * up to four digits in the fractional part.  The value can be positive or

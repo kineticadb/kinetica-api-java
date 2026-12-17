@@ -68,6 +68,9 @@ public class BulkInserter<T> implements AutoCloseable {
 
     // Sharding members
     private com.gpudb.WorkerList workerList;
+    // The cluster a caller-supplied worker list was supplied for, by its URL;
+    // null once the connection has moved and the list is the connection's
+    private volatile String suppliedWorkerListClusterUrl;
     private final RecordKeyBuilder<T> shardKeyBuilder;
     private long shardVersion;
     private MutableLong shardUpdateTime;
@@ -847,6 +850,11 @@ public class BulkInserter<T> implements AutoCloseable {
         this.tableName = tableName;
         this.typeObjectMap = typeObjectMap;
         this.workerList    = workers;
+        // A list the caller supplied is used as given on the cluster it was
+        // supplied for, and adopted from the connection only once the
+        // connection has moved to another cluster
+        this.suppliedWorkerListClusterUrl = ((workers != null) && !workers.isEmpty() && !workers.disablesMultiHead())
+                                            ? gpudb.getURL().toString() : null;
 
         // Validate the batch size
         if (batchSize < 1) {
@@ -2251,14 +2259,14 @@ public class BulkInserter<T> implements AutoCloseable {
      * switch count it last saw -- which is what lets the connection tell a
      * first failover from a thread piggybacking on one already in progress.
      *
-     * @param oldURL  the URL this object was using when the failure occurred
-     * @param oldClusterSwitchCount  the connection's switch count as this object
-     *                               last saw it, before the failing request
+     * @param failedURL  the URL this object was using when the failure occurred
+     * @param trip       the ring trip of the insert or flush the failure
+     *                   belongs to, which bounds the fail-overs made for it
      *
      * @throws GPUdbException if a successful failover could not be achieved.
      */
-    private synchronized void forceFailover(URL oldURL, int oldClusterSwitchCount) throws GPUdbException {
-        this.gpudb.switchURL( oldURL, oldClusterSwitchCount );
+    private synchronized void forceFailover(URL failedURL, GPUdbBase.RingTrip trip) throws GPUdbException {
+        this.gpudb.switchURL( failedURL, trip );
 
         // Record where the connection ended up
         this.setCurrentHeadNodeURL( this.gpudb.getURL() );
@@ -2351,6 +2359,11 @@ public class BulkInserter<T> implements AutoCloseable {
                                                      + didRecontructWorkerQueues );
                         return didRecontructWorkerQueues;
                     }
+                    // A head-node queue left behind by a fail-over is rebuilt
+                    // here too:  the snapshot does not change for a connection
+                    // without auto-discovery
+                    if ( doReconstructWorkerQueues && followConnectionWithHeadNodeQueue() )
+                        return true;
                     // Not appropriate to update worker queues; then no change
                     // has happened
                     GPUdbLogger.debug_with_info( "Returning false" );
@@ -2380,9 +2393,12 @@ public class BulkInserter<T> implements AutoCloseable {
             // to cluster failure
             if ( ex.hadConnectionFailure() ) {
                 // Could not update the worker queues because we can't connect
-                // to the database
+                // to the database.  The connection may still have moved on
+                // the way, so a head-node queue follows it even now
                 GPUdbLogger.debug_with_info( "Had connection failure: "
                                              + ex.getMessage() );
+                if ( doReconstructWorkerQueues )
+                    followConnectionWithHeadNodeQueue();
                 return false;
             }
             
@@ -2395,15 +2411,101 @@ public class BulkInserter<T> implements AutoCloseable {
         this.setCurrentHeadNodeURL( this.gpudb.getURL() );
 
         // The worker queues need to be re-constructed when asked for
-        // iff multi-head i/o is enabled and the table is not replicated
+        // iff multi-head i/o is enabled and the table is not replicated.
+        // A head-node queue is rebuilt when the connection has moved to
+        // another cluster, so that it sends to the cluster failed over or
+        // back to, not to the one left behind.
         if ( reconstructWorkerQueues )
         {
             reconstructWorkerQueues( shardMappingChanged );
+        }
+        else if ( doReconstructWorkerQueues )
+        {
+            followConnectionWithHeadNodeQueue();
+            if ( workerRanksMayBeUsableAgain() )
+                reconstructWorkerQueues( shardMappingChanged );
         }
 
         GPUdbLogger.debug_with_info( "Returning true" );
         return true; // the shard mapping was updated indeed
     }  // end updateWorkerQueues
+
+    /**
+     * Whether the records route through a head-node queue that sends to a
+     * cluster the connection has since left.
+     */
+    /**
+     * Whether this inserter is on the head node for want of usable ranks --
+     * not by the caller's choice, and not for a replicated table -- so that
+     * the connection's answer, once it changes, may bring its worker queues
+     * back:  a check that finds the ranks answering again, on this cluster or
+     * on the one moved to, is followed rather than waited out for the life of
+     * the object.
+     */
+    private boolean workerRanksMayBeUsableAgain() {
+        return this.routing.useHeadNode
+               && !this.isTableReplicated
+               && !this.workerList.disablesMultiHead();
+    }
+
+
+    private boolean headNodeQueueIsStale() {
+        Routing<T> routing = this.routing;
+        if ( !routing.useHeadNode || routing.queues.isEmpty() || routing.queues.get( 0 ) == null )
+            return false;
+        try {
+            URL current = GPUdbBase.appendPathToURL( this.gpudb.getURL(), "/insert/records" );
+            return !routing.queues.get( 0 ).getUrl().toString().equals( current.toString() );
+        } catch ( MalformedURLException ex ) {
+            return false;
+        }
+    }
+
+    /**
+     * Rebuilds the head-node queue for the cluster the connection is on now,
+     * re-queuing what the old one held, where the records route through the
+     * head node and the connection has moved since the queue was built.  The
+     * rebuild of the worker queues does not reach this queue:  an inserter
+     * made with multi-head disabled keeps that choice for its lifetime, and a
+     * replicated table's records go through the head node whatever the
+     * workers.
+     *
+     * @return  whether the queue was rebuilt
+     */
+    private synchronized boolean followConnectionWithHeadNodeQueue() throws GPUdbException {
+        if ( !headNodeQueueIsStale() )
+            return false;
+        Routing<T> old = this.routing;
+        URL insertURL;
+        try {
+            insertURL = GPUdbBase.appendPathToURL( this.gpudb.getURL(), "/insert/records" );
+        } catch ( MalformedURLException ex ) {
+            throw new GPUdbException( ex.getMessage(), ex );
+        }
+        List< WorkerQueue<T> > queues = new ArrayList<>();
+        queues.add( new WorkerQueue<>(
+                this.gpudb,
+                insertURL,
+                this.tableName,
+                this.batchSize,
+                this.options,
+                (this.isJson ? this.jsonOptions : null),
+                this.typeObjectMap
+        ) );
+        // Published whole, as reconstructWorkerQueues publishes its routing
+        this.routing = new Routing<>( old.multiHeadEnabled, old.tableReplicated, queues, old.routingTable );
+        GPUdbLogger.debug_with_info( "Head-node queue now sends to " + insertURL );
+        // Re-queue the records the old queue held, as the worker-queue rebuild does
+        for ( WorkerQueue<T> oldQueue : old.queues ) {
+            if ( oldQueue != null ) {
+                List<T> records = oldQueue.retire();
+                this.queueAndFlushFull( records, false, this.gpudb.startRingTrip() );
+            }
+        }
+        if ( this.closed.get() )
+            flushAll();
+        return true;
+    }
 
 
     /**
@@ -2430,6 +2532,18 @@ public class BulkInserter<T> implements AutoCloseable {
         if (this.workerList.disablesMultiHead()) {
             GPUdbLogger.debug_with_info( "Worker list declines multi-head; not rebuilding" );
             return false;
+        }
+        // A caller-supplied list is honored as given on its own cluster, and
+        // stops being maintained once the connection has moved:  a list of one
+        // cluster's rank addresses says nothing about another's
+        if ( this.suppliedWorkerListClusterUrl != null ) {
+            if ( this.suppliedWorkerListClusterUrl.equals( this.gpudb.getURL().toString() ) ) {
+                GPUdbLogger.debug_with_info( "Keeping the caller-supplied worker list on its own cluster" );
+                return false;
+            }
+            GPUdbLogger.debug_with_info( "The connection has left the cluster the worker list was supplied for;"
+                                         + " adopting the connection's list from now on" );
+            this.suppliedWorkerListClusterUrl = null;
         }
 
 
@@ -2547,7 +2661,7 @@ public class BulkInserter<T> implements AutoCloseable {
         for ( WorkerQueue<T> oldQueue : oldWorkerQueues ) {
             if ( oldQueue != null ) { // skipping removed ranks
                 List<T> records = oldQueue.retire();
-                this.queueAndFlushFull( records, false );
+                this.queueAndFlushFull( records, false, this.gpudb.startRingTrip() );
             }
         }
         if ( this.closed.get() )
@@ -2751,7 +2865,7 @@ public class BulkInserter<T> implements AutoCloseable {
      */
     public void flush() throws InsertException {
         checkOpen();
-        flushAll();
+        flushAll( this.gpudb.startRingTrip() );
     }
 
 
@@ -2760,10 +2874,18 @@ public class BulkInserter<T> implements AutoCloseable {
      * this inserter is closed.
      */
     private void flushAll() throws InsertException {
-        // Flush all queues, regardless of how full they are.  Note the last
+        flushAll( this.gpudb.startRingTrip() );
+    }
+
+    /**
+     * Flushes every queue within the given ring trip:  the caller's own, or
+     * that of the flush whose re-insertion after a fail-over this completes.
+     */
+    private void flushAll( GPUdbBase.RingTrip trip ) throws InsertException {
+        // Flush all queues, regardless of how full they are.  Note the second
         // parameter lets the called method know that the user is forcing this
         // flush; this is important for recursive calls.
-        this.flushQueues( cutBatches( false ), true );
+        this.flushQueues( cutBatches( false ), true, trip );
     }
 
 
@@ -2795,7 +2917,12 @@ public class BulkInserter<T> implements AutoCloseable {
      * @throws InsertException if an error occurs while flushing
      */
     void flushFullQueues() throws InsertException {
-        this.flushQueues( cutBatches( true ), false );
+        flushFullQueues( this.gpudb.startRingTrip() );
+    }
+
+    /** Flushes the full queues within the given ring trip. */
+    private void flushFullQueues( GPUdbBase.RingTrip trip ) throws InsertException {
+        this.flushQueues( cutBatches( true ), false, trip );
     }
 
 
@@ -2815,14 +2942,18 @@ public class BulkInserter<T> implements AutoCloseable {
      * queue configuration back to the primary cluster in the event of a
      * fail-back scenario.
      *
-     * @param queues      the queues that we need to flush
+     * @param batches     the batches to send
      * @param forcedFlush boolean indicating if the user wants a forced flush
      *                    of all the records, so that records re-inserted
      *                    after a failover are flushed too
+     * @param trip        the ring trip of the insert or flush these batches
+     *                    belong to:  the fail-overs made for them, and for the
+     *                    re-insertions that follow, are counted from its start,
+     *                    so the operation tries each cluster at most once
      *
      * @throws InsertException if an error occurs while flushing
      */
-    private void flushQueues( List<BatchSend<T>> batches, boolean forcedFlush ) throws InsertException {
+    private void flushQueues( List<BatchSend<T>> batches, boolean forcedFlush, GPUdbBase.RingTrip trip ) throws InsertException {
 
         GPUdbLogger.debug_with_info(String.format(
                 "Begin flushQueues; <%d> batches", batches.size()
@@ -2893,7 +3024,6 @@ public class BulkInserter<T> implements AutoCloseable {
         boolean doUpdateWorkers  = false;
         boolean doFailover       = false;
         boolean doRetryInsertion = false;
-        int     latestCountClusterSwitches       = 0;
         long    latestInsertionAttemptTimestamp  = 0;
         List<URL> failedWorkerUrls       = new ArrayList<>();
         List<T> failedRecords            = new ArrayList<>();
@@ -3004,17 +3134,6 @@ public class BulkInserter<T> implements AutoCloseable {
                     doUpdateWorkers = true;
                 }
 
-                int workerCountClusterSwitches = result.getCountClusterSwitches();
-                if (workerCountClusterSwitches > latestCountClusterSwitches) {
-                    // We're only saving the largest value so that we know the
-                    // latest cluster switch (in the gpudb object) that was
-                    // encountered by the workers.
-                    GPUdbLogger.debug_with_info("Changing # cluster switches from "
-                            + latestCountClusterSwitches
-                            + " to "
-                            + workerCountClusterSwitches);
-                    latestCountClusterSwitches = workerCountClusterSwitches;
-                }
 
                 long workerInsertionAttemptTimestamp = result.getInsertionAttemptTimestamp();
                 if (workerInsertionAttemptTimestamp > latestInsertionAttemptTimestamp) {
@@ -3058,6 +3177,7 @@ public class BulkInserter<T> implements AutoCloseable {
             originalCauses = builder.toString();
             GPUdbLogger.warn("Original causes of failure from ranks: "
                     + originalCauses);
+            trip.met( currHeadUrl + ": " + originalCauses );
         }
 
         // With a single cluster there is nowhere to fail over to.  Let the
@@ -3075,19 +3195,16 @@ public class BulkInserter<T> implements AutoCloseable {
                 GPUdbLogger.debug_with_info("Before calling forceFailover() "
                         + "with current head URL: "
                         + currHeadUrl);
-                forceFailover(currHeadUrl, latestCountClusterSwitches);
+                forceFailover(currHeadUrl, trip);
             } catch (GPUdbException ex) {
                 GPUdbLogger.debug_with_info("Failover failed with exception: "
                         + ex.getMessage());
-                // We've now tried all the HA clusters and circled back;
-                // propagate the error to the user.
-
-                // Let the user know that there was a problem and which
+                // The operation has tried every cluster; let the user know,
+                // with the causes met on each in the order met, and which
                 // records could not be inserted
                 GPUdbException exception = new GPUdbException(ex.getMessage()
-                        + ".  Original causes "
-                        + " encountered by workers: "
-                        + originalCauses,
+                        + ".  Causes met on the clusters tried, the first first: "
+                        + trip.causesMet(),
                         true);
                 throw new InsertException(currHeadUrl, failedRecords,
                         exception.getMessage(),
@@ -3117,13 +3234,13 @@ public class BulkInserter<T> implements AutoCloseable {
             // failed over to, where each batch starts with a full budget
             GPUdbLogger.debug_with_info("Retry insertion into new cluster");
 
-            this.queueAndFlushFull(failedRecords, false);
+            this.queueAndFlushFull(failedRecords, false, trip);
 
             // If this is part of a user-initiated forced flush, the re-inserted
             // records must be flushed too, not left queued
             if (forcedFlush) {
                 GPUdbLogger.debug_with_info("Before forced flush");
-                flushAll();
+                flushAll( trip );
                 GPUdbLogger.debug_with_info("After forced flush");
             }
 
@@ -3291,12 +3408,13 @@ public class BulkInserter<T> implements AutoCloseable {
      * @param refuseIfClosed  whether to refuse the record once this inserter
      *                        is closed:  so for a caller's record, not for one
      *                        accepted earlier and being re-queued
+     * @param trip  the ring trip of the caller's insert or flush
      *
      * @throws GPUdbException if an error occurs while calculating shard/primary keys
      * @throws InsertException if an error occurs while inserting
      * @throws IllegalStateException if the record is refused
      */
-    private void insert(T record, boolean flushWhenFull, boolean refuseIfClosed) throws InsertException {
+    private void insert(T record, boolean flushWhenFull, boolean refuseIfClosed, GPUdbBase.RingTrip trip) throws InsertException {
         // Don't accept new records if there was an error thrown already with returnIndividualErrors
         if (this.simulateErrorMode)
             return;
@@ -3386,7 +3504,7 @@ public class BulkInserter<T> implements AutoCloseable {
 
         // Send the batch this record filled, if it did
         if (cut != null) {
-            this.flushQueues(Collections.singletonList(cut), false);
+            this.flushQueues(Collections.singletonList(cut), false, trip);
         }
 
     }   // end private insert( single record, flush when full flag )
@@ -3429,7 +3547,7 @@ public class BulkInserter<T> implements AutoCloseable {
         if (this.isJson && this.jsonOptions.isValidateJson() && !JsonUtils.isValidJson((String) record))
             throw new InsertException("String passed in is Not a valid JSON record");
 
-        this.insert( record, true, true );
+        this.insert( record, true, true, this.gpudb.startRingTrip() );
     }   // end insert( single record )
 
 
@@ -3447,13 +3565,14 @@ public class BulkInserter<T> implements AutoCloseable {
      *
      * @param records      the records to insert
      * @param refuseIfClosed  whether to refuse the records once this inserter
-     *                        is closed; see {@link #insert(Object, boolean, boolean)}
+     *                        is closed; see {@link #insert(Object, boolean, boolean, GPUdbBase.RingTrip)}
+     * @param trip  the ring trip of the caller's insert or flush
      *
      * @throws InsertException if an error occurs while inserting
      * @throws IllegalStateException if a record is refused
      */
     @SuppressWarnings("unchecked")
-    private void queueAndFlushFull(List<T> records, boolean refuseIfClosed) throws InsertException {
+    private void queueAndFlushFull(List<T> records, boolean refuseIfClosed, GPUdbBase.RingTrip trip) throws InsertException {
         // Don't accept new records if there was an error thrown already with returnIndividualErrors
         if (this.simulateErrorMode)
             return;
@@ -3465,7 +3584,7 @@ public class BulkInserter<T> implements AutoCloseable {
                 // only occurs within this method by delaying the flush until
                 // all records have been added, then flushing any/all queues
                 // that happen to be full at the same time.
-                insert( records.get(i), false, refuseIfClosed );
+                insert( records.get(i), false, refuseIfClosed, trip );
             } catch (InsertException ex) {
                 List<T> queue = (List<T>)ex.getRecords();
 
@@ -3481,7 +3600,7 @@ public class BulkInserter<T> implements AutoCloseable {
 
         // Flush all the queues that are full in parallel
         GPUdbLogger.debug_with_info( "Before flushing full queues" );
-        this.flushFullQueues();
+        this.flushFullQueues( trip );
         GPUdbLogger.debug_with_info( "After flushing full queues" );
     }
 
@@ -3514,6 +3633,6 @@ public class BulkInserter<T> implements AutoCloseable {
         if (this.isJson && this.jsonOptions.isValidateJson() && !JsonUtils.isValidJson((List<String>) records))
             throw new InsertException("List passed in is not a list of valid JSON strings");
 
-        this.queueAndFlushFull( records, true );
+        this.queueAndFlushFull( records, true, this.gpudb.startRingTrip() );
     }
 }

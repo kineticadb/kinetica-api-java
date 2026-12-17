@@ -139,7 +139,13 @@ public class ShowWalResponse implements IndexedRecord {
     }
 
     /**
-     * List of table WAL settings.
+     * List of table WAL settings. Each table's map also holds the key
+     * *user_set*, which is *TRUE* if the table's settings were set for that
+     * table, by {@link com.gpudb.GPUdb#alterWal(AlterWalRequest)
+     * GPUdb.alterWal} or by a WAL option when the table was created, and
+     * *FALSE* if they follow system-level {@link
+     * com.gpudb.GPUdb#alterWal(AlterWalRequest) GPUdb.alterWal} changes. A
+     * table that saved WAL settings before this key existed reports *TRUE*.
      *
      * @return The current value of {@code settings}.
      */
@@ -148,7 +154,13 @@ public class ShowWalResponse implements IndexedRecord {
     }
 
     /**
-     * List of table WAL settings.
+     * List of table WAL settings. Each table's map also holds the key
+     * *user_set*, which is *TRUE* if the table's settings were set for that
+     * table, by {@link com.gpudb.GPUdb#alterWal(AlterWalRequest)
+     * GPUdb.alterWal} or by a WAL option when the table was created, and
+     * *FALSE* if they follow system-level {@link
+     * com.gpudb.GPUdb#alterWal(AlterWalRequest) GPUdb.alterWal} changes. A
+     * table that saved WAL settings before this key existed reports *TRUE*.
      *
      * @param settings  The new value for {@code settings}.
      *

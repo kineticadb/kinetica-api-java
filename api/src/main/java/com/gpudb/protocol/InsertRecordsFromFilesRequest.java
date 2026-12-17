@@ -957,14 +957,46 @@ public class InsertRecordsFromFilesRequest implements IndexedRecord {
         public static final String NUM_TASKS_PER_RANK = "num_tasks_per_rank";
 
         /**
-         * The record with higher value for the column resolves the primary-key
-         * insert conflict. The default value is ''.
+         * Resolves a primary-key collision by comparing the given column of
+         * the record being inserted against that of the existing record: the
+         * new record replaces the existing one only if its value for the
+         * column is higher; otherwise, it is discarded without error and
+         * counted as neither inserted nor updated.  A null value in the new
+         * record never replaces an existing value, an existing null value is
+         * always replaced by a non-null one, and equal values keep the
+         * existing record.
+         * <p>
+         * Setting this option enables the collision resolution by itself,
+         * without {@link Options#UPDATE_ON_EXISTING_PK UPDATE_ON_EXISTING_PK},
+         * and takes precedence over {@link Options#IGNORE_EXISTING_PK
+         * IGNORE_EXISTING_PK}.  The given predicate column must be a numeric,
+         * date, time, datetime, or timestamp column of the table; it cannot be
+         * given together with {@link Options#PK_CONFLICT_PREDICATE_LOWER
+         * PK_CONFLICT_PREDICATE_LOWER}. If the specified table does not have a
+         * primary key, then this option has no effect. The default value is
+         * ''.
          */
         public static final String PK_CONFLICT_PREDICATE_HIGHER = "pk_conflict_predicate_higher";
 
         /**
-         * The record with lower value for the column resolves the primary-key
-         * insert conflict. The default value is ''.
+         * Resolves a primary-key collision by comparing the given column of
+         * the record being inserted against that of the existing record: the
+         * new record replaces the existing one only if its value for the
+         * column is lower; otherwise, it is discarded without error and
+         * counted as neither inserted nor updated.  A null value in the new
+         * record never replaces an existing value, an existing null value is
+         * always replaced by a non-null one, and equal values keep the
+         * existing record.
+         * <p>
+         * Setting this option enables the collision resolution by itself,
+         * without {@link Options#UPDATE_ON_EXISTING_PK UPDATE_ON_EXISTING_PK},
+         * and takes precedence over {@link Options#IGNORE_EXISTING_PK
+         * IGNORE_EXISTING_PK}.  The given predicate column must be a numeric,
+         * date, time, datetime, or timestamp column of the table; it cannot be
+         * given together with {@link Options#PK_CONFLICT_PREDICATE_HIGHER
+         * PK_CONFLICT_PREDICATE_HIGHER}. If the specified table does not have
+         * a primary key, then this option has no effect. The default value is
+         * ''.
          */
         public static final String PK_CONFLICT_PREDICATE_LOWER = "pk_conflict_predicate_lower";
 
@@ -2070,15 +2102,55 @@ public class InsertRecordsFromFilesRequest implements IndexedRecord {
      *                         href="../../../../../../config/#config-main-external-files"
      *                         target="_top">external_file_reader_num_tasks</a>.
      *                     <li>{@link Options#PK_CONFLICT_PREDICATE_HIGHER
-     *                         PK_CONFLICT_PREDICATE_HIGHER}: The record with
-     *                         higher value for the column resolves the
-     *                         primary-key insert conflict. The default value
-     *                         is ''.
+     *                         PK_CONFLICT_PREDICATE_HIGHER}: Resolves a
+     *                         primary-key collision by comparing the given
+     *                         column of the record being inserted against that
+     *                         of the existing record: the new record replaces
+     *                         the existing one only if its value for the
+     *                         column is higher; otherwise, it is discarded
+     *                         without error and counted as neither inserted
+     *                         nor updated.  A null value in the new record
+     *                         never replaces an existing value, an existing
+     *                         null value is always replaced by a non-null one,
+     *                         and equal values keep the existing record.
+     *                         Setting this option enables the collision
+     *                         resolution by itself, without {@link
+     *                         Options#UPDATE_ON_EXISTING_PK
+     *                         UPDATE_ON_EXISTING_PK}, and takes precedence
+     *                         over {@link Options#IGNORE_EXISTING_PK
+     *                         IGNORE_EXISTING_PK}.  The given predicate column
+     *                         must be a numeric, date, time, datetime, or
+     *                         timestamp column of the table; it cannot be
+     *                         given together with {@link
+     *                         Options#PK_CONFLICT_PREDICATE_LOWER
+     *                         PK_CONFLICT_PREDICATE_LOWER}. If the specified
+     *                         table does not have a primary key, then this
+     *                         option has no effect. The default value is ''.
      *                     <li>{@link Options#PK_CONFLICT_PREDICATE_LOWER
-     *                         PK_CONFLICT_PREDICATE_LOWER}: The record with
-     *                         lower value for the column resolves the
-     *                         primary-key insert conflict. The default value
-     *                         is ''.
+     *                         PK_CONFLICT_PREDICATE_LOWER}: Resolves a
+     *                         primary-key collision by comparing the given
+     *                         column of the record being inserted against that
+     *                         of the existing record: the new record replaces
+     *                         the existing one only if its value for the
+     *                         column is lower; otherwise, it is discarded
+     *                         without error and counted as neither inserted
+     *                         nor updated.  A null value in the new record
+     *                         never replaces an existing value, an existing
+     *                         null value is always replaced by a non-null one,
+     *                         and equal values keep the existing record.
+     *                         Setting this option enables the collision
+     *                         resolution by itself, without {@link
+     *                         Options#UPDATE_ON_EXISTING_PK
+     *                         UPDATE_ON_EXISTING_PK}, and takes precedence
+     *                         over {@link Options#IGNORE_EXISTING_PK
+     *                         IGNORE_EXISTING_PK}.  The given predicate column
+     *                         must be a numeric, date, time, datetime, or
+     *                         timestamp column of the table; it cannot be
+     *                         given together with {@link
+     *                         Options#PK_CONFLICT_PREDICATE_HIGHER
+     *                         PK_CONFLICT_PREDICATE_HIGHER}. If the specified
+     *                         table does not have a primary key, then this
+     *                         option has no effect. The default value is ''.
      *                     <li>{@link Options#POLL_INTERVAL POLL_INTERVAL}: If
      *                         {@link Options#TRUE TRUE}, the number of seconds
      *                         between attempts to load external files into the
@@ -3150,12 +3222,42 @@ public class InsertRecordsFromFilesRequest implements IndexedRecord {
      *         href="../../../../../../config/#config-main-external-files"
      *         target="_top">external_file_reader_num_tasks</a>.
      *     <li>{@link Options#PK_CONFLICT_PREDICATE_HIGHER
-     *         PK_CONFLICT_PREDICATE_HIGHER}: The record with higher value for
-     *         the column resolves the primary-key insert conflict. The default
+     *         PK_CONFLICT_PREDICATE_HIGHER}: Resolves a primary-key collision
+     *         by comparing the given column of the record being inserted
+     *         against that of the existing record: the new record replaces the
+     *         existing one only if its value for the column is higher;
+     *         otherwise, it is discarded without error and counted as neither
+     *         inserted nor updated.  A null value in the new record never
+     *         replaces an existing value, an existing null value is always
+     *         replaced by a non-null one, and equal values keep the existing
+     *         record.  Setting this option enables the collision resolution by
+     *         itself, without {@link Options#UPDATE_ON_EXISTING_PK
+     *         UPDATE_ON_EXISTING_PK}, and takes precedence over {@link
+     *         Options#IGNORE_EXISTING_PK IGNORE_EXISTING_PK}.  The given
+     *         predicate column must be a numeric, date, time, datetime, or
+     *         timestamp column of the table; it cannot be given together with
+     *         {@link Options#PK_CONFLICT_PREDICATE_LOWER
+     *         PK_CONFLICT_PREDICATE_LOWER}. If the specified table does not
+     *         have a primary key, then this option has no effect. The default
      *         value is ''.
      *     <li>{@link Options#PK_CONFLICT_PREDICATE_LOWER
-     *         PK_CONFLICT_PREDICATE_LOWER}: The record with lower value for
-     *         the column resolves the primary-key insert conflict. The default
+     *         PK_CONFLICT_PREDICATE_LOWER}: Resolves a primary-key collision
+     *         by comparing the given column of the record being inserted
+     *         against that of the existing record: the new record replaces the
+     *         existing one only if its value for the column is lower;
+     *         otherwise, it is discarded without error and counted as neither
+     *         inserted nor updated.  A null value in the new record never
+     *         replaces an existing value, an existing null value is always
+     *         replaced by a non-null one, and equal values keep the existing
+     *         record.  Setting this option enables the collision resolution by
+     *         itself, without {@link Options#UPDATE_ON_EXISTING_PK
+     *         UPDATE_ON_EXISTING_PK}, and takes precedence over {@link
+     *         Options#IGNORE_EXISTING_PK IGNORE_EXISTING_PK}.  The given
+     *         predicate column must be a numeric, date, time, datetime, or
+     *         timestamp column of the table; it cannot be given together with
+     *         {@link Options#PK_CONFLICT_PREDICATE_HIGHER
+     *         PK_CONFLICT_PREDICATE_HIGHER}. If the specified table does not
+     *         have a primary key, then this option has no effect. The default
      *         value is ''.
      *     <li>{@link Options#POLL_INTERVAL POLL_INTERVAL}: If {@link
      *         Options#TRUE TRUE}, the number of seconds between attempts to
@@ -3749,12 +3851,42 @@ public class InsertRecordsFromFilesRequest implements IndexedRecord {
      *         href="../../../../../../config/#config-main-external-files"
      *         target="_top">external_file_reader_num_tasks</a>.
      *     <li>{@link Options#PK_CONFLICT_PREDICATE_HIGHER
-     *         PK_CONFLICT_PREDICATE_HIGHER}: The record with higher value for
-     *         the column resolves the primary-key insert conflict. The default
+     *         PK_CONFLICT_PREDICATE_HIGHER}: Resolves a primary-key collision
+     *         by comparing the given column of the record being inserted
+     *         against that of the existing record: the new record replaces the
+     *         existing one only if its value for the column is higher;
+     *         otherwise, it is discarded without error and counted as neither
+     *         inserted nor updated.  A null value in the new record never
+     *         replaces an existing value, an existing null value is always
+     *         replaced by a non-null one, and equal values keep the existing
+     *         record.  Setting this option enables the collision resolution by
+     *         itself, without {@link Options#UPDATE_ON_EXISTING_PK
+     *         UPDATE_ON_EXISTING_PK}, and takes precedence over {@link
+     *         Options#IGNORE_EXISTING_PK IGNORE_EXISTING_PK}.  The given
+     *         predicate column must be a numeric, date, time, datetime, or
+     *         timestamp column of the table; it cannot be given together with
+     *         {@link Options#PK_CONFLICT_PREDICATE_LOWER
+     *         PK_CONFLICT_PREDICATE_LOWER}. If the specified table does not
+     *         have a primary key, then this option has no effect. The default
      *         value is ''.
      *     <li>{@link Options#PK_CONFLICT_PREDICATE_LOWER
-     *         PK_CONFLICT_PREDICATE_LOWER}: The record with lower value for
-     *         the column resolves the primary-key insert conflict. The default
+     *         PK_CONFLICT_PREDICATE_LOWER}: Resolves a primary-key collision
+     *         by comparing the given column of the record being inserted
+     *         against that of the existing record: the new record replaces the
+     *         existing one only if its value for the column is lower;
+     *         otherwise, it is discarded without error and counted as neither
+     *         inserted nor updated.  A null value in the new record never
+     *         replaces an existing value, an existing null value is always
+     *         replaced by a non-null one, and equal values keep the existing
+     *         record.  Setting this option enables the collision resolution by
+     *         itself, without {@link Options#UPDATE_ON_EXISTING_PK
+     *         UPDATE_ON_EXISTING_PK}, and takes precedence over {@link
+     *         Options#IGNORE_EXISTING_PK IGNORE_EXISTING_PK}.  The given
+     *         predicate column must be a numeric, date, time, datetime, or
+     *         timestamp column of the table; it cannot be given together with
+     *         {@link Options#PK_CONFLICT_PREDICATE_HIGHER
+     *         PK_CONFLICT_PREDICATE_HIGHER}. If the specified table does not
+     *         have a primary key, then this option has no effect. The default
      *         value is ''.
      *     <li>{@link Options#POLL_INTERVAL POLL_INTERVAL}: If {@link
      *         Options#TRUE TRUE}, the number of seconds between attempts to

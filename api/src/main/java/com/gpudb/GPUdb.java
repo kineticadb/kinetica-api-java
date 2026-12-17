@@ -6548,7 +6548,9 @@ public class GPUdb extends GPUdbBase {
      *                     <li>{@link
      *                         com.gpudb.protocol.AlterTableRequest.Options#RENAME_COLUMN
      *                         RENAME_COLUMN}: When changing a column, specify
-     *                         new column name.
+     *                         new column name. The new name must differ from
+     *                         the column's current name and must not be the
+     *                         name of any existing column of the table.
      *                     <li>{@link
      *                         com.gpudb.protocol.AlterTableRequest.Options#VALIDATE_CHANGE_COLUMN
      *                         VALIDATE_CHANGE_COLUMN}: When changing a column,
@@ -6755,9 +6757,13 @@ public class GPUdb extends GPUdbBase {
      *                           'action' and the options specific for the
      *                           action. Note that the same options as in alter
      *                           table requests but in the same map as the
-     *                           column name and the action. For example:
-     *                           [{'column_name':'col_1','action':'change_column','rename_column':'col_2'},{'column_name':'col_1','action':'add_column',
-     *                           'type':'int','default_value':'1'}].
+     *                           column name and the action. A column added or
+     *                           renamed in the request cannot take the name of
+     *                           a column the table already has, even one that
+     *                           another change in the same request deletes or
+     *                           renames. For example:
+     *                           [{'column_name':'col_1','action':'change_column','rename_column':'col_2'},{'column_name':'col_3','action':'add_column',
+     *                           'column_type':'int','column_default_value':'1'}].
      * @param options  Optional parameters.
      *
      * @return {@link AlterTableColumnsResponse Response} object containing the
@@ -7150,7 +7156,9 @@ public class GPUdb extends GPUdbBase {
      * Returns information about the requested table WAL modifications.
      *
      * @param tableNames  List of tables to modify. An asterisk changes the
-     *                    system settings.
+     *                    system settings, which a table takes when it is
+     *                    created, and the settings of every table whose
+     *                    settings were not set for that table.
      * @param options  Optional parameters.
      *                 <ul>
      *                     <li>{@link
@@ -7189,8 +7197,9 @@ public class GPUdb extends GPUdbBase {
      *                         com.gpudb.protocol.AlterWalRequest.Options#FLUSH_FREQUENCY
      *                         FLUSH_FREQUENCY}: Specifies how frequently WAL
      *                         entries are written with background sync. This
-     *                         is a global setting and can only be used with
-     *                         the system {options.table_names} specifier '*'.
+     *                         is a global setting, which applies to every
+     *                         table, and can only be used with the system
+     *                         {options.table_names} specifier '*'.
      *                     <li>{@link
      *                         com.gpudb.protocol.AlterWalRequest.Options#CHECKSUM
      *                         CHECKSUM}: If {@link
@@ -7213,8 +7222,13 @@ public class GPUdb extends GPUdbBase {
      *                         com.gpudb.protocol.AlterWalRequest.Options#OVERRIDE_NON_DEFAULT
      *                         OVERRIDE_NON_DEFAULT}: If {@link
      *                         com.gpudb.protocol.AlterWalRequest.Options#TRUE
-     *                         TRUE} tables with unique WAL settings will be
-     *                         overridden when applying a system level change.
+     *                         TRUE} a system-level change also changes the
+     *                         tables whose settings were set for that table,
+     *                         by this endpoint or by a WAL option when the
+     *                         table was created. Those tables stay marked as
+     *                         set for the table, so a later system-level
+     *                         change without this option still leaves them
+     *                         alone.
      *                         Supported values:
      *                         <ul>
      *                             <li>{@link
@@ -7231,9 +7245,10 @@ public class GPUdb extends GPUdbBase {
      *                         com.gpudb.protocol.AlterWalRequest.Options#RESTORE_SYSTEM_SETTINGS
      *                         RESTORE_SYSTEM_SETTINGS}: If {@link
      *                         com.gpudb.protocol.AlterWalRequest.Options#TRUE
-     *                         TRUE} tables with unique WAL settings will be
-     *                         reverted to the current global settings. Cannot
-     *                         be used in conjunction with any other option.
+     *                         TRUE} the tables take the current system
+     *                         settings, and later system-level changes reach
+     *                         them again. Cannot be used in conjunction with
+     *                         any other option.
      *                         Supported values:
      *                         <ul>
      *                             <li>{@link
@@ -7254,7 +7269,8 @@ public class GPUdb extends GPUdbBase {
      *                         the system configuration will be written to disk
      *                         upon successful application of this request.
      *                         This will commit the changes from this request
-     *                         and any additional in-memory modifications.
+     *                         and any additional in-memory modifications. The
+     *                         settings of the tables are saved regardless.
      *                         Supported values:
      *                         <ul>
      *                             <li>{@link
@@ -7523,16 +7539,58 @@ public class GPUdb extends GPUdbBase {
      *                         FALSE}.
      *                     <li>{@link
      *                         com.gpudb.protocol.AppendRecordsRequest.Options#PK_CONFLICT_PREDICATE_HIGHER
-     *                         PK_CONFLICT_PREDICATE_HIGHER}: The record with
-     *                         higher value for the column resolves the
-     *                         primary-key insert conflict. The default value
-     *                         is ''.
+     *                         PK_CONFLICT_PREDICATE_HIGHER}: Resolves a
+     *                         primary-key collision by comparing the given
+     *                         column of the record being inserted against that
+     *                         of the existing record: the new record replaces
+     *                         the existing one only if its value for the
+     *                         column is higher; otherwise, it is discarded
+     *                         without error and counted as neither inserted
+     *                         nor updated.  A null value in the new record
+     *                         never replaces an existing value, an existing
+     *                         null value is always replaced by a non-null one,
+     *                         and equal values keep the existing record.
+     *                         Setting this option enables the collision
+     *                         resolution by itself, without {@link
+     *                         com.gpudb.protocol.AppendRecordsRequest.Options#UPDATE_ON_EXISTING_PK
+     *                         UPDATE_ON_EXISTING_PK}, and takes precedence
+     *                         over {@link
+     *                         com.gpudb.protocol.AppendRecordsRequest.Options#IGNORE_EXISTING_PK
+     *                         IGNORE_EXISTING_PK}.  The given predicate column
+     *                         must be a numeric, date, time, datetime, or
+     *                         timestamp column of the table; it cannot be
+     *                         given together with {@link
+     *                         com.gpudb.protocol.AppendRecordsRequest.Options#PK_CONFLICT_PREDICATE_LOWER
+     *                         PK_CONFLICT_PREDICATE_LOWER}. If the specified
+     *                         table does not have a primary key, then this
+     *                         option has no effect. The default value is ''.
      *                     <li>{@link
      *                         com.gpudb.protocol.AppendRecordsRequest.Options#PK_CONFLICT_PREDICATE_LOWER
-     *                         PK_CONFLICT_PREDICATE_LOWER}: The record with
-     *                         lower value for the column resolves the
-     *                         primary-key insert conflict. The default value
-     *                         is ''.
+     *                         PK_CONFLICT_PREDICATE_LOWER}: Resolves a
+     *                         primary-key collision by comparing the given
+     *                         column of the record being inserted against that
+     *                         of the existing record: the new record replaces
+     *                         the existing one only if its value for the
+     *                         column is lower; otherwise, it is discarded
+     *                         without error and counted as neither inserted
+     *                         nor updated.  A null value in the new record
+     *                         never replaces an existing value, an existing
+     *                         null value is always replaced by a non-null one,
+     *                         and equal values keep the existing record.
+     *                         Setting this option enables the collision
+     *                         resolution by itself, without {@link
+     *                         com.gpudb.protocol.AppendRecordsRequest.Options#UPDATE_ON_EXISTING_PK
+     *                         UPDATE_ON_EXISTING_PK}, and takes precedence
+     *                         over {@link
+     *                         com.gpudb.protocol.AppendRecordsRequest.Options#IGNORE_EXISTING_PK
+     *                         IGNORE_EXISTING_PK}.  The given predicate column
+     *                         must be a numeric, date, time, datetime, or
+     *                         timestamp column of the table; it cannot be
+     *                         given together with {@link
+     *                         com.gpudb.protocol.AppendRecordsRequest.Options#PK_CONFLICT_PREDICATE_HIGHER
+     *                         PK_CONFLICT_PREDICATE_HIGHER}. If the specified
+     *                         table does not have a primary key, then this
+     *                         option has no effect. The default value is ''.
      *                     <li>{@link
      *                         com.gpudb.protocol.AppendRecordsRequest.Options#TRUNCATE_STRINGS
      *                         TRUNCATE_STRINGS}: If set to {@link
@@ -8111,7 +8169,7 @@ public class GPUdb extends GPUdbBase {
      *                              <li>{@link
      *                                  com.gpudb.protocol.CreateBackupRequest.BackupObjectsMap#CONTEXT
      *                                  CONTEXT}: <a
-     *                                  href="../../../../../sql-gpt/concepts/#sql-gpt-context"
+     *                                  href="../../../../../sql/sqlgpt/#data-annotation-contexts"
      *                                  target="_top">Context(s)</a>.
      *                              <li>{@link
      *                                  com.gpudb.protocol.CreateBackupRequest.BackupObjectsMap#CREDENTIAL
@@ -8289,6 +8347,16 @@ public class GPUdb extends GPUdbBase {
      *                         The default value is {@link
      *                         com.gpudb.protocol.CreateBackupRequest.Options#FALSE
      *                         FALSE}.
+     *                     <li>{@link
+     *                         com.gpudb.protocol.CreateBackupRequest.Options#MAX_CONCURRENCY
+     *                         MAX_CONCURRENCY}: Maximum number of file
+     *                         operations run at once on each rank, divided
+     *                         among the rank's TOMs, each of which runs at
+     *                         least 4. The default is not to limit them beyond
+     *                         the database's own concurrency. Note that thread
+     *                         allocation may also be limited by resource group
+     *                         limits, or system load. The default value is
+     *                         '-1'.
      *                     <li>{@link
      *                         com.gpudb.protocol.CreateBackupRequest.Options#MAX_INCREMENTAL_BACKUPS_TO_KEEP
      *                         MAX_INCREMENTAL_BACKUPS_TO_KEEP}: Maximum number
@@ -12296,16 +12364,58 @@ public class GPUdb extends GPUdbBase {
      *                         target="_top">external_file_reader_num_tasks</a>.
      *                     <li>{@link
      *                         com.gpudb.protocol.CreateTableExternalRequest.Options#PK_CONFLICT_PREDICATE_HIGHER
-     *                         PK_CONFLICT_PREDICATE_HIGHER}: The record with
-     *                         higher value for the column resolves the
-     *                         primary-key insert conflict. The default value
-     *                         is ''.
+     *                         PK_CONFLICT_PREDICATE_HIGHER}: Resolves a
+     *                         primary-key collision by comparing the given
+     *                         column of the record being inserted against that
+     *                         of the existing record: the new record replaces
+     *                         the existing one only if its value for the
+     *                         column is higher; otherwise, it is discarded
+     *                         without error and counted as neither inserted
+     *                         nor updated.  A null value in the new record
+     *                         never replaces an existing value, an existing
+     *                         null value is always replaced by a non-null one,
+     *                         and equal values keep the existing record.
+     *                         Setting this option enables the collision
+     *                         resolution by itself, without {@link
+     *                         com.gpudb.protocol.CreateTableExternalRequest.Options#UPDATE_ON_EXISTING_PK
+     *                         UPDATE_ON_EXISTING_PK}, and takes precedence
+     *                         over {@link
+     *                         com.gpudb.protocol.CreateTableExternalRequest.Options#IGNORE_EXISTING_PK
+     *                         IGNORE_EXISTING_PK}.  The given predicate column
+     *                         must be a numeric, date, time, datetime, or
+     *                         timestamp column of the table; it cannot be
+     *                         given together with {@link
+     *                         com.gpudb.protocol.CreateTableExternalRequest.Options#PK_CONFLICT_PREDICATE_LOWER
+     *                         PK_CONFLICT_PREDICATE_LOWER}. If the specified
+     *                         table does not have a primary key, then this
+     *                         option has no effect. The default value is ''.
      *                     <li>{@link
      *                         com.gpudb.protocol.CreateTableExternalRequest.Options#PK_CONFLICT_PREDICATE_LOWER
-     *                         PK_CONFLICT_PREDICATE_LOWER}: The record with
-     *                         lower value for the column resolves the
-     *                         primary-key insert conflict. The default value
-     *                         is ''.
+     *                         PK_CONFLICT_PREDICATE_LOWER}: Resolves a
+     *                         primary-key collision by comparing the given
+     *                         column of the record being inserted against that
+     *                         of the existing record: the new record replaces
+     *                         the existing one only if its value for the
+     *                         column is lower; otherwise, it is discarded
+     *                         without error and counted as neither inserted
+     *                         nor updated.  A null value in the new record
+     *                         never replaces an existing value, an existing
+     *                         null value is always replaced by a non-null one,
+     *                         and equal values keep the existing record.
+     *                         Setting this option enables the collision
+     *                         resolution by itself, without {@link
+     *                         com.gpudb.protocol.CreateTableExternalRequest.Options#UPDATE_ON_EXISTING_PK
+     *                         UPDATE_ON_EXISTING_PK}, and takes precedence
+     *                         over {@link
+     *                         com.gpudb.protocol.CreateTableExternalRequest.Options#IGNORE_EXISTING_PK
+     *                         IGNORE_EXISTING_PK}.  The given predicate column
+     *                         must be a numeric, date, time, datetime, or
+     *                         timestamp column of the table; it cannot be
+     *                         given together with {@link
+     *                         com.gpudb.protocol.CreateTableExternalRequest.Options#PK_CONFLICT_PREDICATE_HIGHER
+     *                         PK_CONFLICT_PREDICATE_HIGHER}. If the specified
+     *                         table does not have a primary key, then this
+     *                         option has no effect. The default value is ''.
      *                     <li>{@link
      *                         com.gpudb.protocol.CreateTableExternalRequest.Options#POLL_INTERVAL
      *                         POLL_INTERVAL}: If {@link
@@ -13239,6 +13349,15 @@ public class GPUdb extends GPUdbBase {
      *                            UUID}: Valid only for 'string' columns.  It
      *                            represents an uuid data type. Internally, it
      *                            is stored as a 128-bit integer.
+     *                        <li>{@link
+     *                            com.gpudb.protocol.CreateTypeRequest.Properties#HASH
+     *                            HASH}: Valid only for 'string' columns.  It
+     *                            represents a 128-bit hash, such as the result
+     *                            of ki_hash().  Values are written as exactly
+     *                            32 hex digits, most significant byte first,
+     *                            with no prefix; in an expression a hash is
+     *                            written as 0x followed by the 32 hex digits.
+     *                            Internally, it is stored as 16 bytes.
      *                        <li>{@link
      *                            com.gpudb.protocol.CreateTypeRequest.Properties#DECIMAL
      *                            DECIMAL}: Valid only for 'string' columns.
@@ -14851,6 +14970,22 @@ public class GPUdb extends GPUdbBase {
      *                         The default value is {@link
      *                         com.gpudb.protocol.DropBackupRequest.Options#FALSE
      *                         FALSE}.
+     *                     <li>{@link
+     *                         com.gpudb.protocol.DropBackupRequest.Options#MAX_CONCURRENCY
+     *                         MAX_CONCURRENCY}: Maximum number of file
+     *                         operations run at once, across all of the
+     *                         backups being dropped. The default is half of
+     *                         the database's internal backup threads, up to
+     *                         16; on Amazon S3 the default is 4, as S3 limits
+     *                         the request rate per key prefix and more
+     *                         deletions at once are throttled. A larger value
+     *                         is capped at the database's internal backup
+     *                         threads. Stores that delete one object per
+     *                         request, such as Google Cloud Storage, delete
+     *                         faster with a larger value. Note that thread
+     *                         allocation may also be limited by resource group
+     *                         limits, or system load. The default value is
+     *                         '-1'.
      *                     <li>{@link
      *                         com.gpudb.protocol.DropBackupRequest.Options#NO_ERROR_IF_NOT_EXISTS
      *                         NO_ERROR_IF_NOT_EXISTS}: Whether or not to
@@ -20934,16 +21069,58 @@ public class GPUdb extends GPUdbBase {
      *                         FALSE}.
      *                     <li>{@link
      *                         com.gpudb.protocol.InsertRecordsRequest.Options#PK_CONFLICT_PREDICATE_HIGHER
-     *                         PK_CONFLICT_PREDICATE_HIGHER}: The record with
-     *                         higher value for the column resolves the
-     *                         primary-key insert conflict. The default value
-     *                         is ''.
+     *                         PK_CONFLICT_PREDICATE_HIGHER}: Resolves a
+     *                         primary-key collision by comparing the given
+     *                         column of the record being inserted against that
+     *                         of the existing record: the new record replaces
+     *                         the existing one only if its value for the
+     *                         column is higher; otherwise, it is discarded
+     *                         without error and counted as neither inserted
+     *                         nor updated.  A null value in the new record
+     *                         never replaces an existing value, an existing
+     *                         null value is always replaced by a non-null one,
+     *                         and equal values keep the existing record.
+     *                         Setting this option enables the collision
+     *                         resolution by itself, without {@link
+     *                         com.gpudb.protocol.InsertRecordsRequest.Options#UPDATE_ON_EXISTING_PK
+     *                         UPDATE_ON_EXISTING_PK}, and takes precedence
+     *                         over {@link
+     *                         com.gpudb.protocol.InsertRecordsRequest.Options#IGNORE_EXISTING_PK
+     *                         IGNORE_EXISTING_PK}.  The given predicate column
+     *                         must be a numeric, date, time, datetime, or
+     *                         timestamp column of the table; it cannot be
+     *                         given together with {@link
+     *                         com.gpudb.protocol.InsertRecordsRequest.Options#PK_CONFLICT_PREDICATE_LOWER
+     *                         PK_CONFLICT_PREDICATE_LOWER}. If the specified
+     *                         table does not have a primary key, then this
+     *                         option has no effect. The default value is ''.
      *                     <li>{@link
      *                         com.gpudb.protocol.InsertRecordsRequest.Options#PK_CONFLICT_PREDICATE_LOWER
-     *                         PK_CONFLICT_PREDICATE_LOWER}: The record with
-     *                         lower value for the column resolves the
-     *                         primary-key insert conflict. The default value
-     *                         is ''.
+     *                         PK_CONFLICT_PREDICATE_LOWER}: Resolves a
+     *                         primary-key collision by comparing the given
+     *                         column of the record being inserted against that
+     *                         of the existing record: the new record replaces
+     *                         the existing one only if its value for the
+     *                         column is lower; otherwise, it is discarded
+     *                         without error and counted as neither inserted
+     *                         nor updated.  A null value in the new record
+     *                         never replaces an existing value, an existing
+     *                         null value is always replaced by a non-null one,
+     *                         and equal values keep the existing record.
+     *                         Setting this option enables the collision
+     *                         resolution by itself, without {@link
+     *                         com.gpudb.protocol.InsertRecordsRequest.Options#UPDATE_ON_EXISTING_PK
+     *                         UPDATE_ON_EXISTING_PK}, and takes precedence
+     *                         over {@link
+     *                         com.gpudb.protocol.InsertRecordsRequest.Options#IGNORE_EXISTING_PK
+     *                         IGNORE_EXISTING_PK}.  The given predicate column
+     *                         must be a numeric, date, time, datetime, or
+     *                         timestamp column of the table; it cannot be
+     *                         given together with {@link
+     *                         com.gpudb.protocol.InsertRecordsRequest.Options#PK_CONFLICT_PREDICATE_HIGHER
+     *                         PK_CONFLICT_PREDICATE_HIGHER}. If the specified
+     *                         table does not have a primary key, then this
+     *                         option has no effect. The default value is ''.
      *                     <li>{@link
      *                         com.gpudb.protocol.InsertRecordsRequest.Options#RETURN_RECORD_IDS
      *                         RETURN_RECORD_IDS}: If {@link
@@ -21270,16 +21447,58 @@ public class GPUdb extends GPUdbBase {
      *                         FALSE}.
      *                     <li>{@link
      *                         com.gpudb.protocol.InsertRecordsRequest.Options#PK_CONFLICT_PREDICATE_HIGHER
-     *                         PK_CONFLICT_PREDICATE_HIGHER}: The record with
-     *                         higher value for the column resolves the
-     *                         primary-key insert conflict. The default value
-     *                         is ''.
+     *                         PK_CONFLICT_PREDICATE_HIGHER}: Resolves a
+     *                         primary-key collision by comparing the given
+     *                         column of the record being inserted against that
+     *                         of the existing record: the new record replaces
+     *                         the existing one only if its value for the
+     *                         column is higher; otherwise, it is discarded
+     *                         without error and counted as neither inserted
+     *                         nor updated.  A null value in the new record
+     *                         never replaces an existing value, an existing
+     *                         null value is always replaced by a non-null one,
+     *                         and equal values keep the existing record.
+     *                         Setting this option enables the collision
+     *                         resolution by itself, without {@link
+     *                         com.gpudb.protocol.InsertRecordsRequest.Options#UPDATE_ON_EXISTING_PK
+     *                         UPDATE_ON_EXISTING_PK}, and takes precedence
+     *                         over {@link
+     *                         com.gpudb.protocol.InsertRecordsRequest.Options#IGNORE_EXISTING_PK
+     *                         IGNORE_EXISTING_PK}.  The given predicate column
+     *                         must be a numeric, date, time, datetime, or
+     *                         timestamp column of the table; it cannot be
+     *                         given together with {@link
+     *                         com.gpudb.protocol.InsertRecordsRequest.Options#PK_CONFLICT_PREDICATE_LOWER
+     *                         PK_CONFLICT_PREDICATE_LOWER}. If the specified
+     *                         table does not have a primary key, then this
+     *                         option has no effect. The default value is ''.
      *                     <li>{@link
      *                         com.gpudb.protocol.InsertRecordsRequest.Options#PK_CONFLICT_PREDICATE_LOWER
-     *                         PK_CONFLICT_PREDICATE_LOWER}: The record with
-     *                         lower value for the column resolves the
-     *                         primary-key insert conflict. The default value
-     *                         is ''.
+     *                         PK_CONFLICT_PREDICATE_LOWER}: Resolves a
+     *                         primary-key collision by comparing the given
+     *                         column of the record being inserted against that
+     *                         of the existing record: the new record replaces
+     *                         the existing one only if its value for the
+     *                         column is lower; otherwise, it is discarded
+     *                         without error and counted as neither inserted
+     *                         nor updated.  A null value in the new record
+     *                         never replaces an existing value, an existing
+     *                         null value is always replaced by a non-null one,
+     *                         and equal values keep the existing record.
+     *                         Setting this option enables the collision
+     *                         resolution by itself, without {@link
+     *                         com.gpudb.protocol.InsertRecordsRequest.Options#UPDATE_ON_EXISTING_PK
+     *                         UPDATE_ON_EXISTING_PK}, and takes precedence
+     *                         over {@link
+     *                         com.gpudb.protocol.InsertRecordsRequest.Options#IGNORE_EXISTING_PK
+     *                         IGNORE_EXISTING_PK}.  The given predicate column
+     *                         must be a numeric, date, time, datetime, or
+     *                         timestamp column of the table; it cannot be
+     *                         given together with {@link
+     *                         com.gpudb.protocol.InsertRecordsRequest.Options#PK_CONFLICT_PREDICATE_HIGHER
+     *                         PK_CONFLICT_PREDICATE_HIGHER}. If the specified
+     *                         table does not have a primary key, then this
+     *                         option has no effect. The default value is ''.
      *                     <li>{@link
      *                         com.gpudb.protocol.InsertRecordsRequest.Options#RETURN_RECORD_IDS
      *                         RETURN_RECORD_IDS}: If {@link
@@ -22471,16 +22690,58 @@ public class GPUdb extends GPUdbBase {
      *                         target="_top">external_file_reader_num_tasks</a>.
      *                     <li>{@link
      *                         com.gpudb.protocol.InsertRecordsFromFilesRequest.Options#PK_CONFLICT_PREDICATE_HIGHER
-     *                         PK_CONFLICT_PREDICATE_HIGHER}: The record with
-     *                         higher value for the column resolves the
-     *                         primary-key insert conflict. The default value
-     *                         is ''.
+     *                         PK_CONFLICT_PREDICATE_HIGHER}: Resolves a
+     *                         primary-key collision by comparing the given
+     *                         column of the record being inserted against that
+     *                         of the existing record: the new record replaces
+     *                         the existing one only if its value for the
+     *                         column is higher; otherwise, it is discarded
+     *                         without error and counted as neither inserted
+     *                         nor updated.  A null value in the new record
+     *                         never replaces an existing value, an existing
+     *                         null value is always replaced by a non-null one,
+     *                         and equal values keep the existing record.
+     *                         Setting this option enables the collision
+     *                         resolution by itself, without {@link
+     *                         com.gpudb.protocol.InsertRecordsFromFilesRequest.Options#UPDATE_ON_EXISTING_PK
+     *                         UPDATE_ON_EXISTING_PK}, and takes precedence
+     *                         over {@link
+     *                         com.gpudb.protocol.InsertRecordsFromFilesRequest.Options#IGNORE_EXISTING_PK
+     *                         IGNORE_EXISTING_PK}.  The given predicate column
+     *                         must be a numeric, date, time, datetime, or
+     *                         timestamp column of the table; it cannot be
+     *                         given together with {@link
+     *                         com.gpudb.protocol.InsertRecordsFromFilesRequest.Options#PK_CONFLICT_PREDICATE_LOWER
+     *                         PK_CONFLICT_PREDICATE_LOWER}. If the specified
+     *                         table does not have a primary key, then this
+     *                         option has no effect. The default value is ''.
      *                     <li>{@link
      *                         com.gpudb.protocol.InsertRecordsFromFilesRequest.Options#PK_CONFLICT_PREDICATE_LOWER
-     *                         PK_CONFLICT_PREDICATE_LOWER}: The record with
-     *                         lower value for the column resolves the
-     *                         primary-key insert conflict. The default value
-     *                         is ''.
+     *                         PK_CONFLICT_PREDICATE_LOWER}: Resolves a
+     *                         primary-key collision by comparing the given
+     *                         column of the record being inserted against that
+     *                         of the existing record: the new record replaces
+     *                         the existing one only if its value for the
+     *                         column is lower; otherwise, it is discarded
+     *                         without error and counted as neither inserted
+     *                         nor updated.  A null value in the new record
+     *                         never replaces an existing value, an existing
+     *                         null value is always replaced by a non-null one,
+     *                         and equal values keep the existing record.
+     *                         Setting this option enables the collision
+     *                         resolution by itself, without {@link
+     *                         com.gpudb.protocol.InsertRecordsFromFilesRequest.Options#UPDATE_ON_EXISTING_PK
+     *                         UPDATE_ON_EXISTING_PK}, and takes precedence
+     *                         over {@link
+     *                         com.gpudb.protocol.InsertRecordsFromFilesRequest.Options#IGNORE_EXISTING_PK
+     *                         IGNORE_EXISTING_PK}.  The given predicate column
+     *                         must be a numeric, date, time, datetime, or
+     *                         timestamp column of the table; it cannot be
+     *                         given together with {@link
+     *                         com.gpudb.protocol.InsertRecordsFromFilesRequest.Options#PK_CONFLICT_PREDICATE_HIGHER
+     *                         PK_CONFLICT_PREDICATE_HIGHER}. If the specified
+     *                         table does not have a primary key, then this
+     *                         option has no effect. The default value is ''.
      *                     <li>{@link
      *                         com.gpudb.protocol.InsertRecordsFromFilesRequest.Options#POLL_INTERVAL
      *                         POLL_INTERVAL}: If {@link
@@ -23681,16 +23942,58 @@ public class GPUdb extends GPUdbBase {
      *                         target="_top">external_file_reader_num_tasks</a>.
      *                     <li>{@link
      *                         com.gpudb.protocol.InsertRecordsFromPayloadRequest.Options#PK_CONFLICT_PREDICATE_HIGHER
-     *                         PK_CONFLICT_PREDICATE_HIGHER}: The record with
-     *                         higher value for the column resolves the
-     *                         primary-key insert conflict. The default value
-     *                         is ''.
+     *                         PK_CONFLICT_PREDICATE_HIGHER}: Resolves a
+     *                         primary-key collision by comparing the given
+     *                         column of the record being inserted against that
+     *                         of the existing record: the new record replaces
+     *                         the existing one only if its value for the
+     *                         column is higher; otherwise, it is discarded
+     *                         without error and counted as neither inserted
+     *                         nor updated.  A null value in the new record
+     *                         never replaces an existing value, an existing
+     *                         null value is always replaced by a non-null one,
+     *                         and equal values keep the existing record.
+     *                         Setting this option enables the collision
+     *                         resolution by itself, without {@link
+     *                         com.gpudb.protocol.InsertRecordsFromPayloadRequest.Options#UPDATE_ON_EXISTING_PK
+     *                         UPDATE_ON_EXISTING_PK}, and takes precedence
+     *                         over {@link
+     *                         com.gpudb.protocol.InsertRecordsFromPayloadRequest.Options#IGNORE_EXISTING_PK
+     *                         IGNORE_EXISTING_PK}.  The given predicate column
+     *                         must be a numeric, date, time, datetime, or
+     *                         timestamp column of the table; it cannot be
+     *                         given together with {@link
+     *                         com.gpudb.protocol.InsertRecordsFromPayloadRequest.Options#PK_CONFLICT_PREDICATE_LOWER
+     *                         PK_CONFLICT_PREDICATE_LOWER}. If the specified
+     *                         table does not have a primary key, then this
+     *                         option has no effect. The default value is ''.
      *                     <li>{@link
      *                         com.gpudb.protocol.InsertRecordsFromPayloadRequest.Options#PK_CONFLICT_PREDICATE_LOWER
-     *                         PK_CONFLICT_PREDICATE_LOWER}: The record with
-     *                         lower value for the column resolves the
-     *                         primary-key insert conflict. The default value
-     *                         is ''.
+     *                         PK_CONFLICT_PREDICATE_LOWER}: Resolves a
+     *                         primary-key collision by comparing the given
+     *                         column of the record being inserted against that
+     *                         of the existing record: the new record replaces
+     *                         the existing one only if its value for the
+     *                         column is lower; otherwise, it is discarded
+     *                         without error and counted as neither inserted
+     *                         nor updated.  A null value in the new record
+     *                         never replaces an existing value, an existing
+     *                         null value is always replaced by a non-null one,
+     *                         and equal values keep the existing record.
+     *                         Setting this option enables the collision
+     *                         resolution by itself, without {@link
+     *                         com.gpudb.protocol.InsertRecordsFromPayloadRequest.Options#UPDATE_ON_EXISTING_PK
+     *                         UPDATE_ON_EXISTING_PK}, and takes precedence
+     *                         over {@link
+     *                         com.gpudb.protocol.InsertRecordsFromPayloadRequest.Options#IGNORE_EXISTING_PK
+     *                         IGNORE_EXISTING_PK}.  The given predicate column
+     *                         must be a numeric, date, time, datetime, or
+     *                         timestamp column of the table; it cannot be
+     *                         given together with {@link
+     *                         com.gpudb.protocol.InsertRecordsFromPayloadRequest.Options#PK_CONFLICT_PREDICATE_HIGHER
+     *                         PK_CONFLICT_PREDICATE_HIGHER}. If the specified
+     *                         table does not have a primary key, then this
+     *                         option has no effect. The default value is ''.
      *                     <li>{@link
      *                         com.gpudb.protocol.InsertRecordsFromPayloadRequest.Options#POLL_INTERVAL
      *                         POLL_INTERVAL}: If {@link
@@ -24350,16 +24653,58 @@ public class GPUdb extends GPUdbBase {
      *                         ABORT}.
      *                     <li>{@link
      *                         com.gpudb.protocol.InsertRecordsFromQueryRequest.Options#PK_CONFLICT_PREDICATE_HIGHER
-     *                         PK_CONFLICT_PREDICATE_HIGHER}: The record with
-     *                         higher value for the column resolves the
-     *                         primary-key insert conflict. The default value
-     *                         is ''.
+     *                         PK_CONFLICT_PREDICATE_HIGHER}: Resolves a
+     *                         primary-key collision by comparing the given
+     *                         column of the record being inserted against that
+     *                         of the existing record: the new record replaces
+     *                         the existing one only if its value for the
+     *                         column is higher; otherwise, it is discarded
+     *                         without error and counted as neither inserted
+     *                         nor updated.  A null value in the new record
+     *                         never replaces an existing value, an existing
+     *                         null value is always replaced by a non-null one,
+     *                         and equal values keep the existing record.
+     *                         Setting this option enables the collision
+     *                         resolution by itself, without {@link
+     *                         com.gpudb.protocol.InsertRecordsFromQueryRequest.Options#UPDATE_ON_EXISTING_PK
+     *                         UPDATE_ON_EXISTING_PK}, and takes precedence
+     *                         over {@link
+     *                         com.gpudb.protocol.InsertRecordsFromQueryRequest.Options#IGNORE_EXISTING_PK
+     *                         IGNORE_EXISTING_PK}.  The given predicate column
+     *                         must be a numeric, date, time, datetime, or
+     *                         timestamp column of the table; it cannot be
+     *                         given together with {@link
+     *                         com.gpudb.protocol.InsertRecordsFromQueryRequest.Options#PK_CONFLICT_PREDICATE_LOWER
+     *                         PK_CONFLICT_PREDICATE_LOWER}. If the specified
+     *                         table does not have a primary key, then this
+     *                         option has no effect. The default value is ''.
      *                     <li>{@link
      *                         com.gpudb.protocol.InsertRecordsFromQueryRequest.Options#PK_CONFLICT_PREDICATE_LOWER
-     *                         PK_CONFLICT_PREDICATE_LOWER}: The record with
-     *                         lower value for the column resolves the
-     *                         primary-key insert conflict. The default value
-     *                         is ''.
+     *                         PK_CONFLICT_PREDICATE_LOWER}: Resolves a
+     *                         primary-key collision by comparing the given
+     *                         column of the record being inserted against that
+     *                         of the existing record: the new record replaces
+     *                         the existing one only if its value for the
+     *                         column is lower; otherwise, it is discarded
+     *                         without error and counted as neither inserted
+     *                         nor updated.  A null value in the new record
+     *                         never replaces an existing value, an existing
+     *                         null value is always replaced by a non-null one,
+     *                         and equal values keep the existing record.
+     *                         Setting this option enables the collision
+     *                         resolution by itself, without {@link
+     *                         com.gpudb.protocol.InsertRecordsFromQueryRequest.Options#UPDATE_ON_EXISTING_PK
+     *                         UPDATE_ON_EXISTING_PK}, and takes precedence
+     *                         over {@link
+     *                         com.gpudb.protocol.InsertRecordsFromQueryRequest.Options#IGNORE_EXISTING_PK
+     *                         IGNORE_EXISTING_PK}.  The given predicate column
+     *                         must be a numeric, date, time, datetime, or
+     *                         timestamp column of the table; it cannot be
+     *                         given together with {@link
+     *                         com.gpudb.protocol.InsertRecordsFromQueryRequest.Options#PK_CONFLICT_PREDICATE_HIGHER
+     *                         PK_CONFLICT_PREDICATE_HIGHER}. If the specified
+     *                         table does not have a primary key, then this
+     *                         option has no effect. The default value is ''.
      *                     <li>{@link
      *                         com.gpudb.protocol.InsertRecordsFromQueryRequest.Options#IGNORE_EXISTING_PK
      *                         IGNORE_EXISTING_PK}: Specifies the record
@@ -26818,7 +27163,7 @@ public class GPUdb extends GPUdbBase {
      *                               <li>{@link
      *                                   com.gpudb.protocol.RestoreBackupRequest.RestoreObjectsMap#CONTEXT
      *                                   CONTEXT}: <a
-     *                                   href="../../../../../sql-gpt/concepts/#sql-gpt-context"
+     *                                   href="../../../../../sql/sqlgpt/#data-annotation-contexts"
      *                                   target="_top">Context(s)</a>.
      *                               <li>{@link
      *                                   com.gpudb.protocol.RestoreBackupRequest.RestoreObjectsMap#CREDENTIAL
@@ -27028,6 +27373,16 @@ public class GPUdb extends GPUdbBase {
      *                         The default value is {@link
      *                         com.gpudb.protocol.RestoreBackupRequest.Options#FALSE
      *                         FALSE}.
+     *                     <li>{@link
+     *                         com.gpudb.protocol.RestoreBackupRequest.Options#MAX_CONCURRENCY
+     *                         MAX_CONCURRENCY}: Maximum number of file
+     *                         operations run at once on each rank, divided
+     *                         among the rank's TOMs, each of which runs at
+     *                         least 4. The default is not to limit them beyond
+     *                         the database's own concurrency. Note that thread
+     *                         allocation may also be limited by resource group
+     *                         limits, or system load. The default value is
+     *                         '-1'.
      *                     <li>{@link
      *                         com.gpudb.protocol.RestoreBackupRequest.Options#RESTORE_SUBSCRIPTIONS
      *                         RESTORE_SUBSCRIPTIONS}: Behavior to apply when
@@ -30585,16 +30940,62 @@ public class GPUdb extends GPUdbBase {
      *                         FALSE}.
      *                     <li>{@link
      *                         com.gpudb.protocol.UpdateRecordsRequest.Options#PK_CONFLICT_PREDICATE_HIGHER
-     *                         PK_CONFLICT_PREDICATE_HIGHER}: The record with
-     *                         higher value for the column resolves the
-     *                         primary-key insert conflict. The default value
-     *                         is ''.
+     *                         PK_CONFLICT_PREDICATE_HIGHER}: Resolves an
+     *                         "insert collision" (see {@link
+     *                         com.gpudb.protocol.UpdateRecordsRequest.Options#UPDATE_ON_EXISTING_PK
+     *                         UPDATE_ON_EXISTING_PK}) by comparing the given
+     *                         column of the record given in {@code data} (or
+     *                         {@code recordsToInsertStr}) against that of the
+     *                         existing record: the new record replaces the
+     *                         existing one only if its value for the column is
+     *                         higher; otherwise, it is discarded without
+     *                         error.  A null value in the new record never
+     *                         replaces an existing value, an existing null
+     *                         value is always replaced by a non-null one, and
+     *                         equal values keep the existing record.  Setting
+     *                         this option enables the collision resolution by
+     *                         itself, without {@link
+     *                         com.gpudb.protocol.UpdateRecordsRequest.Options#UPDATE_ON_EXISTING_PK
+     *                         UPDATE_ON_EXISTING_PK}, and takes precedence
+     *                         over {@link
+     *                         com.gpudb.protocol.UpdateRecordsRequest.Options#IGNORE_EXISTING_PK
+     *                         IGNORE_EXISTING_PK}.  The given predicate column
+     *                         must be a numeric, date, time, datetime, or
+     *                         timestamp column of the table; it cannot be
+     *                         given together with {@link
+     *                         com.gpudb.protocol.UpdateRecordsRequest.Options#PK_CONFLICT_PREDICATE_LOWER
+     *                         PK_CONFLICT_PREDICATE_LOWER}. If the specified
+     *                         table does not have a primary key, then this
+     *                         option has no effect. The default value is ''.
      *                     <li>{@link
      *                         com.gpudb.protocol.UpdateRecordsRequest.Options#PK_CONFLICT_PREDICATE_LOWER
-     *                         PK_CONFLICT_PREDICATE_LOWER}: The record with
-     *                         lower value for the column resolves the
-     *                         primary-key insert conflict. The default value
-     *                         is ''.
+     *                         PK_CONFLICT_PREDICATE_LOWER}: Resolves an
+     *                         "insert collision" (see {@link
+     *                         com.gpudb.protocol.UpdateRecordsRequest.Options#UPDATE_ON_EXISTING_PK
+     *                         UPDATE_ON_EXISTING_PK}) by comparing the given
+     *                         column of the record given in {@code data} (or
+     *                         {@code recordsToInsertStr}) against that of the
+     *                         existing record: the new record replaces the
+     *                         existing one only if its value for the column is
+     *                         lower; otherwise, it is discarded without error.
+     *                         A null value in the new record never replaces an
+     *                         existing value, an existing null value is always
+     *                         replaced by a non-null one, and equal values
+     *                         keep the existing record.  Setting this option
+     *                         enables the collision resolution by itself,
+     *                         without {@link
+     *                         com.gpudb.protocol.UpdateRecordsRequest.Options#UPDATE_ON_EXISTING_PK
+     *                         UPDATE_ON_EXISTING_PK}, and takes precedence
+     *                         over {@link
+     *                         com.gpudb.protocol.UpdateRecordsRequest.Options#IGNORE_EXISTING_PK
+     *                         IGNORE_EXISTING_PK}.  The given predicate column
+     *                         must be a numeric, date, time, datetime, or
+     *                         timestamp column of the table; it cannot be
+     *                         given together with {@link
+     *                         com.gpudb.protocol.UpdateRecordsRequest.Options#PK_CONFLICT_PREDICATE_HIGHER
+     *                         PK_CONFLICT_PREDICATE_HIGHER}. If the specified
+     *                         table does not have a primary key, then this
+     *                         option has no effect. The default value is ''.
      *                     <li>{@link
      *                         com.gpudb.protocol.UpdateRecordsRequest.Options#IGNORE_EXISTING_PK
      *                         IGNORE_EXISTING_PK}: Specifies the record
@@ -30930,16 +31331,62 @@ public class GPUdb extends GPUdbBase {
      *                         FALSE}.
      *                     <li>{@link
      *                         com.gpudb.protocol.UpdateRecordsRequest.Options#PK_CONFLICT_PREDICATE_HIGHER
-     *                         PK_CONFLICT_PREDICATE_HIGHER}: The record with
-     *                         higher value for the column resolves the
-     *                         primary-key insert conflict. The default value
-     *                         is ''.
+     *                         PK_CONFLICT_PREDICATE_HIGHER}: Resolves an
+     *                         "insert collision" (see {@link
+     *                         com.gpudb.protocol.UpdateRecordsRequest.Options#UPDATE_ON_EXISTING_PK
+     *                         UPDATE_ON_EXISTING_PK}) by comparing the given
+     *                         column of the record given in {@code data} (or
+     *                         {@code recordsToInsertStr}) against that of the
+     *                         existing record: the new record replaces the
+     *                         existing one only if its value for the column is
+     *                         higher; otherwise, it is discarded without
+     *                         error.  A null value in the new record never
+     *                         replaces an existing value, an existing null
+     *                         value is always replaced by a non-null one, and
+     *                         equal values keep the existing record.  Setting
+     *                         this option enables the collision resolution by
+     *                         itself, without {@link
+     *                         com.gpudb.protocol.UpdateRecordsRequest.Options#UPDATE_ON_EXISTING_PK
+     *                         UPDATE_ON_EXISTING_PK}, and takes precedence
+     *                         over {@link
+     *                         com.gpudb.protocol.UpdateRecordsRequest.Options#IGNORE_EXISTING_PK
+     *                         IGNORE_EXISTING_PK}.  The given predicate column
+     *                         must be a numeric, date, time, datetime, or
+     *                         timestamp column of the table; it cannot be
+     *                         given together with {@link
+     *                         com.gpudb.protocol.UpdateRecordsRequest.Options#PK_CONFLICT_PREDICATE_LOWER
+     *                         PK_CONFLICT_PREDICATE_LOWER}. If the specified
+     *                         table does not have a primary key, then this
+     *                         option has no effect. The default value is ''.
      *                     <li>{@link
      *                         com.gpudb.protocol.UpdateRecordsRequest.Options#PK_CONFLICT_PREDICATE_LOWER
-     *                         PK_CONFLICT_PREDICATE_LOWER}: The record with
-     *                         lower value for the column resolves the
-     *                         primary-key insert conflict. The default value
-     *                         is ''.
+     *                         PK_CONFLICT_PREDICATE_LOWER}: Resolves an
+     *                         "insert collision" (see {@link
+     *                         com.gpudb.protocol.UpdateRecordsRequest.Options#UPDATE_ON_EXISTING_PK
+     *                         UPDATE_ON_EXISTING_PK}) by comparing the given
+     *                         column of the record given in {@code data} (or
+     *                         {@code recordsToInsertStr}) against that of the
+     *                         existing record: the new record replaces the
+     *                         existing one only if its value for the column is
+     *                         lower; otherwise, it is discarded without error.
+     *                         A null value in the new record never replaces an
+     *                         existing value, an existing null value is always
+     *                         replaced by a non-null one, and equal values
+     *                         keep the existing record.  Setting this option
+     *                         enables the collision resolution by itself,
+     *                         without {@link
+     *                         com.gpudb.protocol.UpdateRecordsRequest.Options#UPDATE_ON_EXISTING_PK
+     *                         UPDATE_ON_EXISTING_PK}, and takes precedence
+     *                         over {@link
+     *                         com.gpudb.protocol.UpdateRecordsRequest.Options#IGNORE_EXISTING_PK
+     *                         IGNORE_EXISTING_PK}.  The given predicate column
+     *                         must be a numeric, date, time, datetime, or
+     *                         timestamp column of the table; it cannot be
+     *                         given together with {@link
+     *                         com.gpudb.protocol.UpdateRecordsRequest.Options#PK_CONFLICT_PREDICATE_HIGHER
+     *                         PK_CONFLICT_PREDICATE_HIGHER}. If the specified
+     *                         table does not have a primary key, then this
+     *                         option has no effect. The default value is ''.
      *                     <li>{@link
      *                         com.gpudb.protocol.UpdateRecordsRequest.Options#IGNORE_EXISTING_PK
      *                         IGNORE_EXISTING_PK}: Specifies the record
@@ -31481,6 +31928,16 @@ public class GPUdb extends GPUdbBase {
      *                         '-1' to verify all snapshots in the backup.
      *                         Leave empty to verify only the most recent
      *                         snapshot. The default value is '-1'.
+     *                     <li>{@link
+     *                         com.gpudb.protocol.VerifyBackupRequest.Options#MAX_CONCURRENCY
+     *                         MAX_CONCURRENCY}: Maximum number of file
+     *                         operations run at once. The default is half of
+     *                         the database's internal backup threads, up to
+     *                         16; a larger value is capped at the database's
+     *                         internal backup threads. Note that thread
+     *                         allocation may also be limited by resource group
+     *                         limits, or system load. The default value is
+     *                         '-1'.
      *                 </ul>
      *                 The default value is an empty {@link Map}.
      *

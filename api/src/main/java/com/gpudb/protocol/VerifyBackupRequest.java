@@ -59,6 +59,15 @@ public class VerifyBackupRequest implements IndexedRecord {
          */
         public static final String BACKUP_ID = "backup_id";
 
+        /**
+         * Maximum number of file operations run at once. The default is half
+         * of the database's internal backup threads, up to 16; a larger value
+         * is capped at the database's internal backup threads. Note that
+         * thread allocation may also be limited by resource group limits, or
+         * system load. The default value is '-1'.
+         */
+        public static final String MAX_CONCURRENCY = "max_concurrency";
+
         private Options() {  }
     }
 
@@ -91,6 +100,14 @@ public class VerifyBackupRequest implements IndexedRecord {
      *                         snapshots in the backup.  Leave empty to verify
      *                         only the most recent snapshot. The default value
      *                         is '-1'.
+     *                     <li>{@link Options#MAX_CONCURRENCY MAX_CONCURRENCY}:
+     *                         Maximum number of file operations run at once.
+     *                         The default is half of the database's internal
+     *                         backup threads, up to 16; a larger value is
+     *                         capped at the database's internal backup
+     *                         threads. Note that thread allocation may also be
+     *                         limited by resource group limits, or system
+     *                         load. The default value is '-1'.
      *                 </ul>
      *                 The default value is an empty {@link Map}.
      */
@@ -153,6 +170,12 @@ public class VerifyBackupRequest implements IndexedRecord {
      *         verify. Set to '-1' to verify all snapshots in the backup.
      *         Leave empty to verify only the most recent snapshot. The default
      *         value is '-1'.
+     *     <li>{@link Options#MAX_CONCURRENCY MAX_CONCURRENCY}: Maximum number
+     *         of file operations run at once. The default is half of the
+     *         database's internal backup threads, up to 16; a larger value is
+     *         capped at the database's internal backup threads. Note that
+     *         thread allocation may also be limited by resource group limits,
+     *         or system load. The default value is '-1'.
      * </ul>
      * The default value is an empty {@link Map}.
      *
@@ -169,6 +192,12 @@ public class VerifyBackupRequest implements IndexedRecord {
      *         verify. Set to '-1' to verify all snapshots in the backup.
      *         Leave empty to verify only the most recent snapshot. The default
      *         value is '-1'.
+     *     <li>{@link Options#MAX_CONCURRENCY MAX_CONCURRENCY}: Maximum number
+     *         of file operations run at once. The default is half of the
+     *         database's internal backup threads, up to 16; a larger value is
+     *         capped at the database's internal backup threads. Note that
+     *         thread allocation may also be limited by resource group limits,
+     *         or system load. The default value is '-1'.
      * </ul>
      * The default value is an empty {@link Map}.
      *

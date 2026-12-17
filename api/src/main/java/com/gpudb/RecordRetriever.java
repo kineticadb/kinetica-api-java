@@ -59,6 +59,9 @@ public class RecordRetriever<T> {
 
     // Sharding members
     private com.gpudb.WorkerList workerList;
+    // The cluster a caller-supplied worker list was supplied for, by its URL;
+    // null once the connection has moved and the list is the connection's
+    private volatile String suppliedWorkerListClusterUrl;
 
     /**
      * Where lookups get routed, published as a single immutable value.
@@ -358,6 +361,11 @@ public class RecordRetriever<T> {
         this.type = type;
         this.typeObjectMap = typeObjectMap;
         this.workerList    = workers;
+        // A list the caller supplied is used as given on the cluster it was
+        // supplied for, and adopted from the connection only once the
+        // connection has moved to another cluster
+        this.suppliedWorkerListClusterUrl = ((workers != null) && !workers.isEmpty() && !workers.disablesMultiHead())
+                                            ? gpudb.getURL().toString() : null;
 
         if (options != null) {
             this.options = new HashMap<>(options);
@@ -495,14 +503,14 @@ public class RecordRetriever<T> {
      * switch count it last saw -- which is what lets the connection tell a
      * first failover from a thread piggybacking on one already in progress.
      *
-     * @param oldURL  the URL this object was using when the failure occurred
-     * @param oldClusterSwitchCount  the connection's switch count as this object
-     *                               last saw it, before the failing request
+     * @param failedURL  the URL this object was using when the failure occurred
+     * @param trip       the ring trip of the lookup the failure belongs to,
+     *                   which bounds the fail-overs made for it
      *
      * @throws GPUdbException if a successful failover could not be achieved.
      */
-    private synchronized void forceFailover(URL oldURL, int oldClusterSwitchCount) throws GPUdbException {
-        this.gpudb.switchURL( oldURL, oldClusterSwitchCount );
+    private synchronized void forceFailover(URL failedURL, GPUdbBase.RingTrip trip) throws GPUdbException {
+        this.gpudb.switchURL( failedURL, trip );
 
         // Record where the connection ended up
         this.setCurrentHeadNodeURL( this.gpudb.getURL() );
@@ -641,10 +649,27 @@ public class RecordRetriever<T> {
         {
             reconstructWorkerURLs( shardMappingChanged );
         }
+        else if ( doReconstructWorkerURLs && workerRanksMayBeUsableAgain() )
+        {
+            reconstructWorkerURLs( shardMappingChanged );
+        }
 
         GPUdbLogger.debug_with_info( "Returning true" );
         return true; // the shard mapping was updated indeed
     }  // end updateWorkerQueues
+
+
+    /**
+     * Whether this retriever is on the head node for want of usable ranks --
+     * not by the caller's choice -- so that the connection's answer, once it
+     * changes, may bring its worker ranks back:  a check that finds the ranks
+     * answering again, on this cluster or on the one moved to, is followed
+     * rather than waited out for the life of the object.
+     */
+    private boolean workerRanksMayBeUsableAgain() {
+        return !this.routing.multiHeadEnabled
+               && !this.workerList.disablesMultiHead();
+    }
 
 
     /**
@@ -669,6 +694,18 @@ public class RecordRetriever<T> {
         if ( this.workerList.disablesMultiHead() ) {
             GPUdbLogger.debug_with_info( "Worker list declines multi-head; not rebuilding" );
             return false;
+        }
+        // A caller-supplied list is honored as given on its own cluster, and
+        // stops being maintained once the connection has moved:  a list of one
+        // cluster's rank addresses says nothing about another's
+        if ( this.suppliedWorkerListClusterUrl != null ) {
+            if ( this.suppliedWorkerListClusterUrl.equals( this.gpudb.getURL().toString() ) ) {
+                GPUdbLogger.debug_with_info( "Keeping the caller-supplied worker list on its own cluster" );
+                return false;
+            }
+            GPUdbLogger.debug_with_info( "The connection has left the cluster the worker list was supplied for;"
+                                         + " adopting the connection's list from now on" );
+            this.suppliedWorkerListClusterUrl = null;
         }
 
 
@@ -1108,7 +1145,7 @@ public class RecordRetriever<T> {
      */
     public GetRecordsResponse<T> getByKey(List<Object> keyValues, String expression,
         long offset) throws GPUdbException {
-        return getByKey( keyValues, expression, offset, GPUdbBase.END_OF_SET, null );
+        return getByKey( keyValues, expression, offset, GPUdbBase.END_OF_SET, null, this.gpudb.startRingTrip() );
     }
 
 
@@ -1121,9 +1158,11 @@ public class RecordRetriever<T> {
      *                      {@link GPUdbBase#END_OF_SET} for the server's page
      * @param pinnedWorker  the rank a {@link Lookup} drew for its pages, or
      *                      {@code null} to choose by the expression
+     * @param trip          the lookup's ring trip, within which it is retried
+     *                      after a fail-over:  each cluster at most once
      */
     private GetRecordsResponse<T> getByKey(List<Object> keyValues, String expression,
-        long offset, long limit, URL pinnedWorker) throws GPUdbException {
+        long offset, long limit, URL pinnedWorker, GPUdbBase.RingTrip trip) throws GPUdbException {
 
         // Take the routing state once and route this lookup entirely from that
         // snapshot.  A rebuild running concurrently publishes a new one; this
@@ -1189,7 +1228,6 @@ public class RecordRetriever<T> {
         
         long retrievalAttemptTimestamp = new Timestamp( System.currentTimeMillis() ).getTime();
         URL currURL = getCurrentHeadNodeURL();
-        int currentCountClusterSwitches = getCurrentClusterSwitchCount();
 
         try {
             if (!doWorkerLookup) {
@@ -1267,7 +1305,7 @@ public class RecordRetriever<T> {
                 // Switch to a different, healthy cluster in the HA ring, if any
                 try {
                     // Switch to a different, healthy cluster in the HA ring, if any
-                    forceFailover( currURL, currentCountClusterSwitches );
+                    forceFailover( currURL, trip );
                     didFailoverSucceed = true;
                 } catch (GPUdbException ex2) {
                     // We've now tried all the HA clusters and circled back;
@@ -1314,7 +1352,7 @@ public class RecordRetriever<T> {
                 // We need to try fetching the records again
                 try {
                     // Don't use the modified expression;use the original one
-                    return this.getByKey( keyValues, expression, offset, limit, null );
+                    return this.getByKey( keyValues, expression, offset, limit, null, trip );
                 } catch (Exception ex2) {
                     // Keep the original failure.  It is the diagnosis; the
                     // retry's own failure is usually a consequence of it, and
@@ -1357,7 +1395,7 @@ public class RecordRetriever<T> {
                                               + ex.getMessage(), ex );
                 // We need to try fetching the records again
                 try {
-                    return this.getByKey( keyValues, expression, offset, limit, null );
+                    return this.getByKey( keyValues, expression, offset, limit, null, trip );
                 } catch (Exception ex2) {
                     // Keep the original failure.  It is the diagnosis; the
                     // retry's own failure is usually a consequence of it, and
@@ -1487,8 +1525,10 @@ public class RecordRetriever<T> {
                 throw new GPUdbException( "The lookup cannot go on from rank " + this.worker
                                           + ": the cluster or shard mapping changed during it" );
 
+            // Each page is an operation of its own, with a ring trip of its own
             GetRecordsResponse<T> response = RecordRetriever.this.getByKey(
-                    this.keyValues, this.expression, this.offset, this.pageSize, this.worker );
+                    this.keyValues, this.expression, this.offset, this.pageSize, this.worker,
+                    RecordRetriever.this.gpudb.startRingTrip() );
             this.started = true;
             this.page = response.getData();
             this.position = 0;
@@ -1630,6 +1670,15 @@ public class RecordRetriever<T> {
      */
     public GetRecordsByColumnResponse getColumnsByKey(List<String> columns, List<Object> keyValues,
         String expression, long offset) throws GPUdbException {
+        return getColumnsByKey( columns, keyValues, expression, offset, this.gpudb.startRingTrip() );
+    }
+
+    /**
+     * The lookup by column itself, within the lookup's ring trip, in which
+     * it is retried after a fail-over:  each cluster at most once.
+     */
+    private GetRecordsByColumnResponse getColumnsByKey(List<String> columns, List<Object> keyValues,
+        String expression, long offset, GPUdbBase.RingTrip trip) throws GPUdbException {
 
         // Take the routing state once and route this lookup entirely from that
         // snapshot.  A rebuild running concurrently publishes a new one; this
@@ -1687,7 +1736,6 @@ public class RecordRetriever<T> {
 
         long retrievalAttemptTimestamp = new Timestamp( System.currentTimeMillis() ).getTime();
         URL currURL = getCurrentHeadNodeURL();
-        int currentCountClusterSwitches = getCurrentClusterSwitchCount();
 
         try {
             if (!doWorkerLookup) {
@@ -1759,7 +1807,7 @@ public class RecordRetriever<T> {
                 // Switch to a different, healthy cluster in the HA ring, if any
                 try {
                     // Switch to a different, healthy cluster in the HA ring, if any
-                    forceFailover( currURL, currentCountClusterSwitches );
+                    forceFailover( currURL, trip );
                     didFailoverSucceed = true;
                 } catch (GPUdbException ex2) {
                     // We've now tried all the HA clusters and circled back;
@@ -1799,7 +1847,7 @@ public class RecordRetriever<T> {
                 // We need to try fetching the records again
                 try {
                     // Don't use the modified expression;use the original one
-                    return this.getColumnsByKey( columns, keyValues, expression, offset );
+                    return this.getColumnsByKey( columns, keyValues, expression, offset, trip );
                 } catch (Exception ex2) {
                     // Keep the original failure.  It is the diagnosis; the
                     // retry's own failure is usually a consequence of it, and
@@ -1835,7 +1883,7 @@ public class RecordRetriever<T> {
             if ( retry ) {
                 // We need to try fetching the records again
                 try {
-                    return this.getColumnsByKey( columns, keyValues, expression, offset );
+                    return this.getColumnsByKey( columns, keyValues, expression, offset, trip );
                 } catch (Exception ex2) {
                     // Keep the original failure.  It is the diagnosis; the
                     // retry's own failure is usually a consequence of it, and

@@ -77,6 +77,19 @@ public class DropBackupRequest implements IndexedRecord {
         public static final String DELETE_ALL_BACKUPS = "delete_all_backups";
 
         /**
+         * Maximum number of file operations run at once, across all of the
+         * backups being dropped. The default is half of the database's
+         * internal backup threads, up to 16; on Amazon S3 the default is 4, as
+         * S3 limits the request rate per key prefix and more deletions at once
+         * are throttled. A larger value is capped at the database's internal
+         * backup threads. Stores that delete one object per request, such as
+         * Google Cloud Storage, delete faster with a larger value. Note that
+         * thread allocation may also be limited by resource group limits, or
+         * system load. The default value is '-1'.
+         */
+        public static final String MAX_CONCURRENCY = "max_concurrency";
+
+        /**
          * Whether or not to suppress the error if the specified backup does
          * not exist.
          * Supported values:
@@ -138,6 +151,20 @@ public class DropBackupRequest implements IndexedRecord {
      *                         </ul>
      *                         The default value is {@link Options#FALSE
      *                         FALSE}.
+     *                     <li>{@link Options#MAX_CONCURRENCY MAX_CONCURRENCY}:
+     *                         Maximum number of file operations run at once,
+     *                         across all of the backups being dropped. The
+     *                         default is half of the database's internal
+     *                         backup threads, up to 16; on Amazon S3 the
+     *                         default is 4, as S3 limits the request rate per
+     *                         key prefix and more deletions at once are
+     *                         throttled. A larger value is capped at the
+     *                         database's internal backup threads. Stores that
+     *                         delete one object per request, such as Google
+     *                         Cloud Storage, delete faster with a larger
+     *                         value. Note that thread allocation may also be
+     *                         limited by resource group limits, or system
+     *                         load. The default value is '-1'.
      *                     <li>{@link Options#NO_ERROR_IF_NOT_EXISTS
      *                         NO_ERROR_IF_NOT_EXISTS}: Whether or not to
      *                         suppress the error if the specified backup does
@@ -229,6 +256,16 @@ public class DropBackupRequest implements IndexedRecord {
      *             <li>{@link Options#FALSE FALSE}
      *         </ul>
      *         The default value is {@link Options#FALSE FALSE}.
+     *     <li>{@link Options#MAX_CONCURRENCY MAX_CONCURRENCY}: Maximum number
+     *         of file operations run at once, across all of the backups being
+     *         dropped. The default is half of the database's internal backup
+     *         threads, up to 16; on Amazon S3 the default is 4, as S3 limits
+     *         the request rate per key prefix and more deletions at once are
+     *         throttled. A larger value is capped at the database's internal
+     *         backup threads. Stores that delete one object per request, such
+     *         as Google Cloud Storage, delete faster with a larger value. Note
+     *         that thread allocation may also be limited by resource group
+     *         limits, or system load. The default value is '-1'.
      *     <li>{@link Options#NO_ERROR_IF_NOT_EXISTS NO_ERROR_IF_NOT_EXISTS}:
      *         Whether or not to suppress the error if the specified backup
      *         does not exist.
@@ -268,6 +305,16 @@ public class DropBackupRequest implements IndexedRecord {
      *             <li>{@link Options#FALSE FALSE}
      *         </ul>
      *         The default value is {@link Options#FALSE FALSE}.
+     *     <li>{@link Options#MAX_CONCURRENCY MAX_CONCURRENCY}: Maximum number
+     *         of file operations run at once, across all of the backups being
+     *         dropped. The default is half of the database's internal backup
+     *         threads, up to 16; on Amazon S3 the default is 4, as S3 limits
+     *         the request rate per key prefix and more deletions at once are
+     *         throttled. A larger value is capped at the database's internal
+     *         backup threads. Stores that delete one object per request, such
+     *         as Google Cloud Storage, delete faster with a larger value. Note
+     *         that thread allocation may also be limited by resource group
+     *         limits, or system load. The default value is '-1'.
      *     <li>{@link Options#NO_ERROR_IF_NOT_EXISTS NO_ERROR_IF_NOT_EXISTS}:
      *         Whether or not to suppress the error if the specified backup
      *         does not exist.

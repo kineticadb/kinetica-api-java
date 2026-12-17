@@ -780,12 +780,11 @@ public abstract class GPUdbBase implements AutoCloseable {
 
         /**
          * @deprecated
-         * Gets the number of times the API tries to reconnect to the
-         * same cluster (when a failover event has been triggered),
-         * before actually failing over to any available backup
-         * cluster.
+         * Has no effect.  The re-sends to one cluster before failing over are
+         * the request's retry budget, {@link #getMaxRetries()}; no second
+         * count is kept, and this always returns 0.
          *
-         * @return  the clusterReconnectCount value
+         * @return  0
          *
          * @see #setClusterReconnectCount(int)
          */
@@ -1640,12 +1639,11 @@ public abstract class GPUdbBase implements AutoCloseable {
 
         /**
          * @deprecated
-         * Sets the number of times the API tries to reconnect to the
-         * same cluster (when a failover event has been triggered),
-         * before actually failing over to any available backup
-         * cluster.
+         * Has no effect.  The re-sends to one cluster before failing over are
+         * the request's retry budget, {@link #setMaxRetries(int)}; no second
+         * count is kept, and the value given here is ignored.
          *
-         * @param value  the clusterReconnectCount value
+         * @param value  ignored
          * @return       the current {@link Options} instance
          */
         @Deprecated(since = "7.1.9", forRemoval = true)
@@ -3090,15 +3088,23 @@ public abstract class GPUdbBase implements AutoCloseable {
     static final class MultiHeadSnapshot {
         private final List<URL> workerRankUrls;
         private final boolean   multiHeadAvailable;
+        // Whether a probe established this answer.  A list no probe established
+        // is never kept as known good across a read the next probe cannot make.
+        private final boolean   probed;
 
         MultiHeadSnapshot( List<URL> workerRankUrls, boolean multiHeadAvailable ) {
-            this.workerRankUrls     = workerRankUrls;
-            this.multiHeadAvailable = multiHeadAvailable;
+            this( workerRankUrls, multiHeadAvailable, false );
         }
 
+        MultiHeadSnapshot( List<URL> workerRankUrls, boolean multiHeadAvailable, boolean probed ) {
+            this.workerRankUrls     = workerRankUrls;
+            this.multiHeadAvailable = multiHeadAvailable;
+            this.probed             = probed;
+        }
 
         List<URL> getWorkerRankUrls()  { return this.workerRankUrls; }
         boolean   isMultiHeadAvailable() { return this.multiHeadAvailable; }
+        boolean   isProbed()             { return this.probed; }
     }
 
 
@@ -3123,6 +3129,10 @@ public abstract class GPUdbBase implements AutoCloseable {
         private URL                hostManagerUrl;
         private boolean            isPrimaryCluster = false;
         private String             haStatus;  // The HA drained status (e.g., "drained", "draining", "not_drained")
+        // Whether the cluster was recorded without its properties -- they could
+        // not be read, or its record could not be built from them -- so the
+        // connection does not start on it until a visit's probe completes it
+        private volatile boolean   propertiesUnread = false;
 
 
         // Constructors
@@ -3201,7 +3211,8 @@ public abstract class GPUdbBase implements AutoCloseable {
             // discovery, whose properties lookup failed, or that was built with
             // auto-discovery off -- so nothing is known about its workers.  The
             // first probe sets the real answer; until then this is the honest one.
-            this.multiHeadSnapshot = new MultiHeadSnapshot( new ArrayList<>(), false );
+            // Not degraded until a probe says so:  absent is not evidence
+            this.multiHeadSnapshot = new MultiHeadSnapshot( new ArrayList<>(), true );
             this.hostNames         = new HashSet<>();
 
             // Create a host manager URL with the given port for host managers
@@ -3262,6 +3273,11 @@ public abstract class GPUdbBase implements AutoCloseable {
          * numbers, so dropping it would shift every rank above the removed one
          * and silently misroute sharded records.  Code that walks this list
          * must skip {@code null} entries rather than dereference them.
+         *
+         * <p>Empty for a cluster the connection has not yet used:  the list is
+         * established by the check the connection makes when it arrives at
+         * the cluster, never at discovery, and is established afresh at each
+         * arrival, since the topology may have changed since the last.
          *
          * @return  the worker rank URLs, with a {@code null} at the slot of
          *          every removed rank
@@ -3350,6 +3366,24 @@ public abstract class GPUdbBase implements AutoCloseable {
 
         void setProbeOwed( boolean value ) {
             this.probeOwed = value;
+        }
+
+        /**
+         * Whether the cluster was recorded without its properties:  it
+         * answered the status check, but its properties could not be read or
+         * its record could not be built from them.  Such a cluster stays in
+         * the ring, the connection does not start on it, and its properties
+         * are read again when a fail-over lands on it.
+         *
+         * @return  whether the record was made without the cluster's properties
+         */
+        public boolean isPropertiesUnread() {
+            return this.propertiesUnread;
+        }
+
+        ClusterAddressInfo setPropertiesUnread( boolean value ) {
+            this.propertiesUnread = value;
+            return this;
         }
 
 
@@ -3655,6 +3689,12 @@ public abstract class GPUdbBase implements AutoCloseable {
 
     private boolean       disableFailover;
     private boolean       disableAutoDiscovery;
+    /**
+     * Whether discovery did not complete when the connection was made and is
+     * owed:  the clusters were recorded as given, and the next probe of a
+     * cluster acquires what discovery would have.  Not a demotion.
+     */
+    private volatile boolean discoveryOwed;
     private int           threadCount;
     private int           timeout;
     private int           maxRetries;
@@ -4123,13 +4163,11 @@ public abstract class GPUdbBase implements AutoCloseable {
             // A direct connection (failover or auto-discovery disabled -- e.g.
             // status probes and the failback poller) connects to the given URL
             // as-is, so it can still read a draining cluster's status.
-            if ( !this.disableFailover && !this.disableAutoDiscovery
-                    && !isClusterUsable( getURL(), false ) ) {
-                GPUdbLogger.debug_with_info( String.format(
-                        "Initially selected cluster <%s> is not usable (down or draining); failing over",
-                        getURL() ) );
-                switchURL( getURL(), getNumClusterSwitches() );
-            }
+            // The exemption is the caller's option, not the connection's own
+            // demotion:  a connection that turned auto-discovery off for itself
+            // still makes the check.
+            if ( !this.disableFailover && !this.options.getDisableAutoDiscovery() )
+                chooseClusterAtConnect();
 
             // Retrieve system properties from the selected cluster and record
             // the server version.
@@ -4938,16 +4976,16 @@ public abstract class GPUdbBase implements AutoCloseable {
         if ( cluster == null )
             return false;
 
-        // Auto-discovery off is a connection-wide choice -- the user's, or this
-        // connection's own on finding it could not discover -- that multi-head
-        // is not used anywhere on the ring.  The cluster record then holds no
-        // rank addresses, and acquiring some here would turn multi-head on
-        // against that choice; the probe is owed nothing beyond that answer.
+        // Auto-discovery off is the caller's choice that multi-head is not
+        // used anywhere on the ring; it answers before any probe, and the
+        // record says so
         if ( this.disableAutoDiscovery ) {
+            cluster.setMultiHeadSnapshot( new MultiHeadSnapshot( new ArrayList<>(), false, true ) );
             cluster.setProbeOwed( false );
             return false;
         }
 
+        final URL headNodeUrl = cluster.getActiveHeadNodeUrl();
         boolean wasAvailable = cluster.isMultiHeadAvailable();
         List<URL> workerUrls;
         // Whether the probe below decided reachability for itself.  A refresh
@@ -4959,33 +4997,75 @@ public abstract class GPUdbBase implements AutoCloseable {
         // when it is found unavailable:  off at the server, enabled but no
         // rank address advertised, or addresses advertised and unreachable
         boolean serverMultiHeadEnabled = true;
+        // What the probe found wanting -- the rank and the addresses tried --
+        // so that the warning can be acted on
+        final List<String> failures = new ArrayList<>();
 
         try {
-            Map<String, String> properties = getSystemProperties( cluster.getActiveHeadNodeUrl() );
+            Map<String, String> properties = getSystemProperties( headNodeUrl );
+            // A visit completes what discovery left undone:  the record's
+            // properties and hosts are the ones just read
+            completeOwedDiscovery( cluster, properties );
             serverMultiHeadEnabled = ShowSystemPropertiesResponse.PropertyMap.TRUE.equalsIgnoreCase(
                     properties.get( AddressResolution.SYSTEM_PROPERTIES_RESPONSE_ENABLE_MH ) );
+
+            final boolean serverIsLocal = AddressResolution.isLocalAddress( headNodeUrl.getHost() );
 
             // Resolution draws on four properties, ordered so that addresses an
             // operator configured are tried before ones the server discovered
             // for itself, and probed so that a rank is only written off once
             // every address advertised for it has failed.
-            List<List<URL>> retained = AddressResolution.retainMatchingRankCandidateUrls(
-                    AddressResolution.extractRankCandidateUrls( properties ), this.hostnameRegex );
+            final List<List<URL>> candidates = AddressResolution.extractRankCandidateUrls( properties );
+            final List<List<URL>> retained   = AddressResolution.retainMatchingRankCandidateUrls( candidates, this.hostnameRegex );
+            final int[] rankHost = AddressResolution.extractRankHostMapping( properties, retained.size() );
+            final List<URL> selected = new ArrayList<>();
 
-            int[] rankHost = AddressResolution.extractRankHostMapping( properties, retained.size() );
-
-            List<URL> selected = new ArrayList<>();
-            available = probeRankCandidateUrls( retained, rankHost,
-                                             cluster.getActiveHeadNodeUrl(), selected,
-                                             AddressResolution.isLocalAddress( cluster.getActiveHeadNodeUrl().getHost() )
-                                                 ? AddressResolution.clusterIdentitySignature( properties ) : null );
+            // The head rank's server-known address first.  Every rank's
+            // address comes from the same space as the head rank's, so one
+            // silence there settles them all at the cost of one probe; a
+            // cluster reached through a proxy or an alias stays head-node-only
+            // until that address answers, and recovers at the probe that finds
+            // it answering.
+            final URL headAnswered = resolveReachableHeadNodeUrl( properties, headNodeUrl, serverIsLocal );
+            if ( headAnswered == null ) {
+                final List<URL> headCandidates = (retained.isEmpty() || (retained.get( 0 ) == null))
+                                                 ? new ArrayList<>() : retained.get( 0 );
+                failures.add( "the head rank answered on none of its advertised addresses " + headCandidates
+                              + "; the connection continues through <" + headNodeUrl + ">" );
+                available = false;
+            } else {
+                // A rank the hostname regex left without an address, and one
+                // advertising nothing usable, are named before the ranks that
+                // have addresses are probed
+                for ( int rank = 1; rank < retained.size(); ++rank ) {
+                    final List<URL> all  = candidates.get( rank );
+                    final List<URL> kept = retained.get( rank );
+                    if ( (kept == null) || !kept.isEmpty() )
+                        continue;
+                    if ( (all != null) && !all.isEmpty() )
+                        failures.add( AddressResolution.rankLabel( rank ) + ": the hostname regex <"
+                                      + this.hostnameRegex.pattern() + "> matches none of " + all );
+                    else
+                        failures.add( AddressResolution.rankLabel( rank ) + " advertises no usable address" );
+                }
+                available = probeRankCandidateUrls( retained, rankHost, headNodeUrl, selected,
+                                                    serverIsLocal ? AddressResolution.clusterIdentitySignature( properties ) : null,
+                                                    failures );
+            }
 
             workerUrls   = selected;
             probeDecided = true;
+            // The probe acquired what discovery would have
+            this.discoveryOwed = false;
         } catch ( Exception ex ) {
             GPUdbLogger.debug_with_info( "Could not refresh worker addresses for cluster <"
-                                         + cluster.getActiveHeadNodeUrl() + ">: " + ex.getMessage() );
-            workerUrls = cluster.getWorkerRankUrls();
+                                         + headNodeUrl + ">: " + ex.getMessage() );
+            // A list a probe established is kept across a failed read; one no
+            // probe established was never known good
+            final MultiHeadSnapshot held = cluster.getMultiHeadSnapshot();
+            workerUrls = held.isProbed() ? held.getWorkerRankUrls() : new ArrayList<>();
+            if ( !held.isProbed() )
+                failures.add( "its properties could not be read: " + ex.getMessage() );
         }
 
         if ( (workerUrls == null) || workerUrls.isEmpty() ) {
@@ -4994,11 +5074,13 @@ public abstract class GPUdbBase implements AutoCloseable {
             // Fell back to the addresses already held, which carry no candidates
             // to search: probe them as they are.
             available = true;
-            for ( URL workerRank : workerUrls ) {
+            for ( int rank = 0; rank < workerUrls.size(); ++rank ) {
+                final URL workerRank = workerUrls.get( rank );
                 if ( workerRank == null )
                     continue;   // empty slot kept for a rank removed from the cluster
 
                 if ( !isRankRunning( workerRank ) ) {
+                    failures.add( AddressResolution.rankLabel( rank + 1 ) + " did not answer at <" + workerRank + ">" );
                     available = false;
                     break;
                 }
@@ -5009,7 +5091,7 @@ public abstract class GPUdbBase implements AutoCloseable {
         // instance carries the addresses and the verdict together, and its
         // identity is what tells every multi-head object that this cluster's
         // answer has been replaced.
-        cluster.setMultiHeadSnapshot( new MultiHeadSnapshot( workerUrls, available ) );
+        cluster.setMultiHeadSnapshot( new MultiHeadSnapshot( workerUrls, available, true ) );
 
         // This arrival's probe is done.  Cleared after the publication above, so
         // a thread that sees the marker clear sees the snapshot that goes with
@@ -5021,8 +5103,8 @@ public abstract class GPUdbBase implements AutoCloseable {
         // would double up on every failover onto it.
         if ( wasAvailable && !available ) {
             String reason;
-            if ( (workerUrls != null) && !workerUrls.isEmpty() )
-                reason = "its worker addresses are not reachable from this client";
+            if ( !failures.isEmpty() )
+                reason = String.join( "; ", failures );
             else if ( serverMultiHeadEnabled )
                 reason = "it advertises no worker rank addresses although multi-head is enabled at the server"
                          + " (" + AddressResolution.SYSTEM_PROPERTIES_RESPONSE_SERVER_URLS + " is not set)";
@@ -5031,12 +5113,91 @@ public abstract class GPUdbBase implements AutoCloseable {
             GPUdbLogger.warn( String.format(
                     "Multi-head operations are not available on cluster <%s>: %s."
                     + "  Operations will use the head node only.",
-                    cluster.getActiveHeadNodeUrl(), reason ) );
+                    headNodeUrl, reason ) );
         }
 
         return available;
         }   // end synchronized ( probeLock )
     }   // end probeCurrentClusterMultiHead
+
+
+    /**
+     * Completes a cluster's record from the properties a visit has just read:
+     * a record made at discovery without them, or with ones since superseded,
+     * now carries these, and every host they advertise.
+     */
+    private static void completeOwedDiscovery( ClusterAddressInfo cluster, Map<String, String> properties ) {
+        cluster.setSystemProperties( properties );
+        final Set<String> hosts = new HashSet<>( cluster.getHostNames() );
+        try {
+            hosts.addAll( AddressResolution.getHostNamesFromSystemProperties( properties, null ) );
+        } catch ( GPUdbException ex ) {
+            GPUdbLogger.debug_with_info( "Could not read the cluster's host names: " + ex.getMessage() );
+        }
+        hosts.addAll( AddressResolution.advertisedHosts( properties ) );
+        cluster.setHostNames( hosts );
+        cluster.setPropertiesUnread( false );
+    }  // end completeOwedDiscovery
+
+
+    /**
+     * Starts the fail-back poller where the connection has left a primary it
+     * can return to, and the poller is not already running.
+     */
+    private void startFailbackPollerIfDue() {
+        if ( checkFailbackConditions() ) {
+            if ( this.failbackPollerService == null ) {
+                FailbackOptions failbackOptions = this.options.getFailbackOptions();
+                this.failbackPollerService = new FailbackPollerService(this, failbackOptions != null ? failbackOptions : FailbackOptions.defaultOptions());
+            }
+            if ( !this.failbackPollerService.isRunning() ) {
+                this.failbackPollerService.start();
+            }
+        }
+    }  // end startFailbackPollerIfDue
+
+
+    /**
+     * Settles which cluster the connection starts on:  in fail-over order, the
+     * first usable cluster -- reachable, running and not draining -- whose
+     * properties were read; failing that, the first usable one recorded
+     * without them, which the probe it owes completes.  Where the choice is
+     * not the cluster first in line, the move counts as a cluster switch and
+     * the fail-back poller is started as after any switch.
+     *
+     * @throws GPUdbHAUnavailableException  if no cluster is usable
+     */
+    private void chooseClusterAtConnect() throws GPUdbHAUnavailableException {
+        synchronized ( this.urlLock ) {
+            final int ringSize = getHARingSize();
+            int readAndUsable = -1;
+            int usable        = -1;
+            for ( int i = 0; (i < ringSize) && (readAndUsable == -1); ++i ) {
+                final ClusterAddressInfo cluster = this.hostAddresses.get( this.haUrlIndices.get( i ) );
+                if ( !isClusterUsable( cluster.getActiveHeadNodeUrl(), false ) )
+                    continue;
+                if ( !cluster.isPropertiesUnread() )
+                    readAndUsable = i;
+                else if ( usable == -1 )
+                    usable = i;
+            }
+            final int chosen = (readAndUsable != -1) ? readAndUsable : usable;
+            if ( chosen == -1 )
+                throw new GPUdbHAUnavailableException( "No cluster is usable at connect (down, draining, or unreachable);"
+                                                       + " the clusters tried: " + getURLs() );
+            if ( chosen == getCurrClusterIndexPointer() )
+                return;
+
+            GPUdbLogger.debug_with_info( String.format(
+                    "Initially selected cluster <%s> is not usable at connect, or its properties were not read;"
+                    + " starting on cluster #%d instead", getURL(), chosen + 1 ) );
+            setCurrClusterIndexPointer( chosen );
+            incrementNumClusterSwitches();
+            markArrivalOwesProbe();
+            GPUdbLogger.warn( "Starting on fail-over URL: " + getURL() );
+            startFailbackPollerIfDue();
+        }
+    }  // end chooseClusterAtConnect
 
 
     /**
@@ -5602,13 +5763,54 @@ public abstract class GPUdbBase implements AutoCloseable {
 
 
     /**
-     * Switches the URL of the HA ring cluster.  Check if we've circled back to
-     * the old URL; if so, reset the ring walk and throw.     *
-     * <p>On circling back the pointer is reset to index 0 -- the primary -- so a
-     * walk which gave up does not leave it parked where it stopped: the next
-     * fail-over starts from the primary rather than resuming from the far side
-     * of a ring that just failed.  The ring <i>order</i> is not disturbed; it is
-     * established once at construction and does not change thereafter.
+     * The fail-overs one caller operation may make:  one trip round the ring,
+     * from where the operation began.  A request sent through the connection,
+     * an insert or a flush, a lookup or one page of one each start a trip and
+     * hand it to every fail-over made on their behalf, so that the operation
+     * tries each cluster at most once -- counting the fail-overs other
+     * operations made meanwhile, since the ring was walked either way -- and
+     * then reports, with the causes met on the clusters tried, the first
+     * first.  A trip started afresh at each round would count nothing:  an
+     * operation whose every round began a new trip failed over without end.
+     */
+    static final class RingTrip {
+        /** The cluster the operation began on; a walk that returns here is spent. */
+        final URL origin;
+        /** The connection's switch count when the operation began. */
+        final int start;
+        /** The causes met on the clusters tried, in the order met. */
+        private final List<String> causes = new ArrayList<>();
+
+        RingTrip( URL origin, int start ) {
+            this.origin = origin;
+            this.start = start;
+        }
+
+        /** Records a cause met on a cluster, after those met before it. */
+        void met( String cause ) {
+            this.causes.add( cause );
+        }
+
+        /** The causes met so far, the first first, for a report. */
+        String causesMet() {
+            return String.join( "; then ", this.causes );
+        }
+    }
+
+    /**
+     * Starts a ring trip for an operation beginning now, on the current
+     * cluster; see {@link RingTrip}.
+     */
+    RingTrip startRingTrip() {
+        return new RingTrip( getURL(), getNumClusterSwitches() );
+    }
+
+
+    /**
+     * Switches the URL of the HA ring cluster, as a fail-over made on the
+     * caller's own behalf, with the URL the caller was using as both where
+     * it failed and where its trip began; see
+     * {@link #switchURL(URL, RingTrip)}.
      *
      * @param oldURL
      *            the head rank URL in use at the time of the failover that
@@ -5619,13 +5821,42 @@ public abstract class GPUdbBase implements AutoCloseable {
      *            this will be used to determine whether another thread is
      *            already trying to fail over to the next cluster and that
      *            this thread should stand down
-     * 
+     *
      * @return    the next cluster head rank {@link URL} to try
      */
     protected URL switchURL(URL oldURL, int oldNumClusterSwitches) throws GPUdbFailoverDisabledException, GPUdbHAUnavailableException {
+        return switchURL( oldURL, new RingTrip( oldURL, oldNumClusterSwitches ) );
+    }
+
+
+    /**
+     * Switches the URL of the HA ring cluster for an operation whose request
+     * failed on {@code failedURL}, within the operation's {@link RingTrip}.
+     * Refuses once the trip is spent -- the fail-overs since it began, this
+     * operation's and others', reach one fewer than the ring has clusters,
+     * so every cluster has been tried -- or once the walk returns to the
+     * cluster the trip began on; on either, the ring walk is reset and the
+     * refusal thrown.
+     *
+     * <p>On circling back the pointer is reset to index 0 -- the primary -- so a
+     * walk which gave up does not leave it parked where it stopped: the next
+     * fail-over starts from the primary rather than resuming from the far side
+     * of a ring that just failed.  The ring <i>order</i> is not disturbed; it is
+     * established once at construction and does not change thereafter.
+     *
+     * @param failedURL  the head rank URL the operation's request just failed
+     *                   on; a connection found elsewhere was moved by another
+     *                   thread, and is adopted once found usable
+     * @param trip       the operation's trip:  where it began and the switch
+     *                   count then, against which the fail-overs since are
+     *                   counted
+     *
+     * @return    the next cluster head rank {@link URL} to try
+     */
+    URL switchURL(URL failedURL, RingTrip trip) throws GPUdbFailoverDisabledException, GPUdbHAUnavailableException {
         GPUdbLogger.debug_with_info(String.format(
-                "Attempting to switch URLs, from: %s; originally failing URL: %s",
-                getURL().toString(), oldURL.toString()));
+                "Attempting to switch URLs, from: %s; failing URL: %s; the operation began on %s",
+                getURL().toString(), failedURL.toString(), trip.origin.toString()));
 
         if ( this.disableFailover ) {
             GPUdbLogger.debug_with_info( "Failover is disabled; throwing exception" );
@@ -5641,31 +5872,37 @@ public abstract class GPUdbBase implements AutoCloseable {
                 throw new GPUdbHAUnavailableException("Only one cluster in ring; HA failover unavailable");
             }
 
-            // Get how many more times other threads have switched clusters
-            // since the caller called this function.  If the situation is:
+            // How many times the connection has switched clusters since the
+            // operation's trip began, on its behalf or any other thread's.
+            // If the situation is:
             //
-            // count = 0             -> the calling thread is the first to get
-            //                          here; switch to the next cluster
-            // 0 < count < ring size -> another thread is either in the process
-            //                          of switching clusters or has switched to
-            //                          a working one; use the new current one
-            // count >= ring size    -> another thread has already tried all
-            //                          failover clusters; throw exception
-            int countClusterSwitchesSinceInvocation = (getNumClusterSwitches() - oldNumClusterSwitches);
+            // count = 0                 -> the calling thread is the first to
+            //                              get here; switch to the next cluster
+            // 0 < count < ring size - 1 -> another thread is either in the
+            //                              process of switching clusters or has
+            //                              switched to a working one; use the
+            //                              new current one
+            // count >= ring size - 1    -> every cluster has been tried on the
+            //                              operation's behalf; throw, rather
+            //                              than make a fail-over to a cluster
+            //                              the trip has tried
+            int countClusterSwitchesSinceInvocation = (getNumClusterSwitches() - trip.start);
 
-            // Check if another thread has tried all the clusters in the HA ring
-            boolean haveSwitchedClustersAcrossTheRing = countClusterSwitchesSinceInvocation >= getHARingSize();
+            // Check if the trip has tried every cluster in the HA ring
+            boolean haveSwitchedClustersAcrossTheRing = countClusterSwitchesSinceInvocation >= (getHARingSize() - 1);
             GPUdbLogger.debug_with_info(String.format(
                     "Cluster fail-over attempts across all threads vs. total clusters in ring:  %s vs. %s",
                     countClusterSwitchesSinceInvocation,
                     getHARingSize()
             ));
             if ( haveSwitchedClustersAcrossTheRing ) {
-                throw new GPUdbHAUnavailableException("Fail-over attempted as many times as clusters in the ring; URLs attempted: " + getURLs().toString());
+                setCurrClusterIndexPointer( 0 );
+                markArrivalOwesProbe();
+                throw new GPUdbHAUnavailableException("Every cluster in the ring has been tried; URLs attempted: " + getURLs().toString());
             }
 
             // Check if another thread beat us to switching the URL
-            if ( !getURL().equals( oldURL ) && (countClusterSwitchesSinceInvocation > 0) ) {
+            if ( !getURL().equals( failedURL ) && (countClusterSwitchesSinceInvocation > 0) ) {
                 // Another thread must have already switched the URL; adopt the
                 // new current one -- but only once it is known to be usable.
                 //
@@ -5717,10 +5954,10 @@ public abstract class GPUdbBase implements AutoCloseable {
                 // If we've circled back, shuffle the indices again so that future
                 // requests go to a different randomly selected cluster, but also
                 // let the caller know that we've circled back
-                if ( getURL().equals( oldURL ) ) {
+                if ( getURL().equals( trip.origin ) ) {
                     GPUdbLogger.debug_with_info(String.format(
-                            "Current URL is the same as the original URL: %s; randomizing URLs and throwing exception",
-                            oldURL
+                            "Current URL is the one the operation began on: %s; randomizing URLs and throwing exception",
+                            trip.origin
                     ));
                     // Reset the ring walk to its starting position -- index 0,
                     // the primary -- so that a walk which gave up does not leave
@@ -5741,18 +5978,7 @@ public abstract class GPUdbBase implements AutoCloseable {
             GPUdbLogger.warn("Switched to fail-over URL: " +  getURL());
 
             // Invoke the fail-back poller here
-            if( checkFailbackConditions() ) {
-                // Create the fail-back poller, if not initialized yet
-                if( this.failbackPollerService == null ) {
-                    FailbackOptions failbackOptions = this.options.getFailbackOptions();
-                    this.failbackPollerService = new FailbackPollerService(this, failbackOptions != null ? failbackOptions : FailbackOptions.defaultOptions());
-                }
-                // Start the newly-created or previously-stopped poller;
-                //   skip if one is already active
-                if( !this.failbackPollerService.isRunning() ) {
-                    this.failbackPollerService.start();
-                }
-            }
+            startFailbackPollerIfDue();
 
             // Mark the arrival before releasing the lock.  The probe below runs
             // outside it, so a thread piggybacking on this switch can return and
@@ -6840,7 +7066,7 @@ public abstract class GPUdbBase implements AutoCloseable {
      * @return whether every live rank answered on some candidate
      */
     private boolean probeRankCandidateUrls( List<List<URL>> candidateUrls, int[] rankHost, URL headNodeUrl,
-                                            List<URL> selectedOut, String referenceSignature ) {
+                                            List<URL> selectedOut, String referenceSignature, List<String> failuresOut ) {
 
         // Keyed by the full address text, never by URL equality: URL.equals
         // resolves host names, which would make this a series of blocking DNS
@@ -6852,8 +7078,12 @@ public abstract class GPUdbBase implements AutoCloseable {
         // An address naming more than one host cannot stand for any of them
         final Set<String> nonIdentifying = AddressResolution.getNonIdentifyingHosts( candidateUrls, rankHost );
 
+        // The seed is kept only where it names one of that host's candidates:
+        // one that matches none -- a proxy or an alias the caller connected by
+        // -- would keep the first answering candidate from being adopted
         if ( (rankHost.length > 0) && (rankHost[0] >= 0) && (headNodeUrl != null)
-             && !nonIdentifying.contains( headNodeUrl.getHost() ) )
+             && !nonIdentifying.contains( headNodeUrl.getHost() )
+             && hostHasCandidate( candidateUrls, rankHost, rankHost[0], headNodeUrl.getHost() ) )
             preferredHostByHost.put( rankHost[0], headNodeUrl.getHost() );
 
         boolean allReachable = true;
@@ -6867,6 +7097,14 @@ public abstract class GPUdbBase implements AutoCloseable {
 
             if ( candidates == null ) {
                 selectedOut.add( null );   // slot kept for a removed rank
+                continue;
+            }
+            if ( candidates.isEmpty() ) {
+                // Nothing usable advertised for a live rank:  multi-head is
+                // unavailable for the cluster, which is reached through its head node
+                GPUdbLogger.debug_with_info( AddressResolution.rankLabel( rank ) + " advertises no usable address" );
+                selectedOut.add( null );
+                allReachable = false;
                 continue;
             }
 
@@ -6887,6 +7125,7 @@ public abstract class GPUdbBase implements AutoCloseable {
                 // report the addresses tried -- a rank can advertise a single
                 // malformed address for reasons far removed from the symptom,
                 // and naming only the rank cannot be acted on.
+                failuresOut.add( AddressResolution.rankLabel( rank ) + " answered on none of " + candidates );
                 GPUdbLogger.debug_with_info( AddressResolution.rankLabel( rank ) + " answered on none of " + candidates );
                 selectedOut.add( candidates.get( 0 ) );
                 allReachable = false;
@@ -6909,6 +7148,19 @@ public abstract class GPUdbBase implements AutoCloseable {
 
         return allReachable;
     }  // end probeRankCandidateUrls
+
+
+    /** Whether any candidate of a rank on the given host names the given host. */
+    private static boolean hostHasCandidate( List<List<URL>> candidateUrls, int[] rankHost, int host, String hostName ) {
+        for ( int rank = 0; rank < candidateUrls.size() && rank < rankHost.length; ++rank ) {
+            if ( rankHost[ rank ] != host || candidateUrls.get( rank ) == null )
+                continue;
+            for ( URL candidate : candidateUrls.get( rank ) )
+                if ( hostName.equals( candidate.getHost() ) )
+                    return true;
+        }
+        return false;
+    }  // end hostHasCandidate
 
 
 
@@ -7080,9 +7332,10 @@ public abstract class GPUdbBase implements AutoCloseable {
      * manager rather than an address form, which is not a choice this code is
      * in a position to make.
      *
-     * <p>{@code conf.host<i>_host_manager_public_url} is the operator's answer.
-     * It is all-or-none across hosts and unique per host, so where it is set it
-     * is a complete table; where it is absent the derivation stands.
+     * <p>The published {@code conf.host<i>_host_manager_public_url} is not
+     * read:  it is configured independently of the head node's address and can
+     * name a different host, while the address assembled here reaches the host
+     * manager beside the head node the connection already reaches.
      *
      * <p>The derivation rewrites the path where httpd is enabled AND the address
      * carries one -- a caller connected straight to the database port has no
@@ -7102,16 +7355,8 @@ public abstract class GPUdbBase implements AutoCloseable {
      *
      * @throws GPUdbException  if the resulting address is malformed
      */
-    private URL buildHostManagerUrl( URL headNodeUrl, boolean isHttpdEnabled,
-                                     Map<String, String> systemProperties )
+    private URL buildHostManagerUrl( URL headNodeUrl, boolean isHttpdEnabled )
         throws GPUdbException {
-
-        URL published = AddressResolution.publishedHostManagerUrl( systemProperties, headNodeUrl );
-
-        if ( published != null ) {
-            GPUdbLogger.debug_with_info( "Using the published host manager URL: " + published );
-            return published;
-        }
 
         try {
             URL hostManagerUrl;
@@ -7133,9 +7378,7 @@ public abstract class GPUdbBase implements AutoCloseable {
                 // one.  The default is configurable and upgraded deployments
                 // are found on other ports, so the literal is not safe to
                 // assume -- but an explicit setting is the caller's to keep.
-                int port = (this.hostManagerPort == DEFAULT_HOST_MANAGER_PORT)
-                        ? AddressResolution.publishedHostManagerPort( systemProperties, this.hostManagerPort )
-                        : this.hostManagerPort;
+                int port = this.hostManagerPort;
 
                 hostManagerUrl = new URL(
                         headNodeUrl.getProtocol(),
@@ -7224,83 +7467,49 @@ public abstract class GPUdbBase implements AutoCloseable {
 
 
     /**
-     * Given system properties, extract all the relevant address information
-     * about the cluster and create an object containing the following:
-     * 
-     * <ul>
-     *   <li>active head rank URL</li>
-     *   <li>all worker rank URLs</li>
-     *   <li>host manager URL</li>
-     *   <li>hostnames for all cluster nodes</li>
-     * </ul>
+     * Builds a cluster's record from the properties read through the address
+     * it was reached at.
      *
-     * @param url               the address this connection was opened through,
-     *                          which becomes the cluster's address and the basis
-     *                          for deciding whether its advertised addresses
-     *                          could name it
+     * <p>The record carries that address as the cluster's head node URL -- the
+     * one address with an authority behind it:  the caller gave it, or the ring
+     * named it, and the cluster's own properties arrived through it -- every
+     * host the cluster advertises, so that a ring naming it by any of them
+     * finds this record, and the host manager URL assembled from the address.
+     * It carries no rank list:  rank addresses are established only by the
+     * probe an arrival owes, because none has been vetted here and the
+     * topology may have changed by the time the cluster is visited.
+     *
+     * @param url               the address the cluster was reached at
      * @param systemProperties  the cluster's properties, as reported through
      *                          {@code url}
      *
      * @return a ClusterAddressInfo object
      *
-     * @throws GPUdbHostnameRegexFailureException  if a hostname regex is set and
-     *                          matches none of the cluster's addresses
-     * @throws GPUdbException   if the host manager URL cannot be built
+     * @throws GPUdbException   if the host manager URL cannot be built, or the
+     *                          cluster's hosts cannot be read from its properties
      */
-    private ClusterAddressInfo createClusterAddressInfo( URL url,
-                                                         Map<String, String> systemProperties )
-        throws GPUdbHostnameRegexFailureException, GPUdbException {
+    private ClusterAddressInfo createClusterAddressInfo( URL url, Map<String, String> systemProperties )
+        throws GPUdbException {
 
         GPUdbLogger.debug_with_info( "Establishing a cluster record associated with URL: " + url );
 
         boolean isHttpdEnabled = AddressResolution.getIsHttpdEnabled(systemProperties);
 
-        // Whether the server the caller reached is on this machine.  Decided
-        // from the caller's address, not from the advertised ones: addressing
-        // one's own machine by a routable address is an ordinary choice, so the
-        // caller writing a non-loopback URL says nothing on its own.
-        final boolean serverIsLocal = AddressResolution.isLocalAddress( url.getHost() );
-
-        // Get the rank URLs (head and worker ones)
-        URL activeHeadNodeUrl;
-        // All-or-nothing: this list is rank-indexed and a null already means
-        // "rank removed", so there is no way to mark one entry unusable without
-        // shifting the rest.  See rankUrlsIfAllCredible.
-        List<URL> rankURLs = AddressResolution.rankUrlsIfAllCredible(
-                AddressResolution.extractRankUrls( systemProperties, this.hostnameRegex ),
-                serverIsLocal, "rank address" );
-
-        // Get the head node URL and keep it separately.  Note that the
-        // rank-0 slot must be removed whatever it holds, so that the indices
-        // of the remaining worker URLs stay aligned with the rank numbering.
-        if ( !rankURLs.isEmpty() ) {
-            GPUdbLogger.debug_with_info( String.format(
-                    "Assigning head rank URL %s from server-known rank URLs: %s",
-                    rankURLs.get(0),
-                    Arrays.toString( rankURLs.toArray() ) ));
-            URL headRankUrl = rankURLs.remove( 0 );
-
-            // Rank 0 cannot be removed from a cluster, but do not hand out a
-            // null head URL should the server ever report a blank slot for it
-            activeHeadNodeUrl = (headRankUrl != null) ? headRankUrl : url;
-        } else {
-            GPUdbLogger.debug_with_info( String.format(
-                    "Assigning head rank URL to the user-given one %s, as no server-known worker rank URLs found",
-                    url.toString() ));
-            activeHeadNodeUrl = url;
-        }
-
-        // Get hostnames for all the nodes/machines in the cluster
-        Set<String> clusterHostnames = AddressResolution.getHostNamesFromSystemProperties( systemProperties, this.hostnameRegex );
+        // Every host the cluster advertises -- the ones a probe may later pass
+        // over included -- plus the one it was reached at, so that a ring
+        // naming the cluster by any of them finds this record
+        Set<String> clusterHostnames = AddressResolution.getHostNamesFromSystemProperties( systemProperties, null );
+        clusterHostnames.addAll( AddressResolution.advertisedHosts( systemProperties ) );
+        clusterHostnames.add( url.getHost() );
 
         // Create the host manager URL
-        URL hostManagerUrl = buildHostManagerUrl( activeHeadNodeUrl, isHttpdEnabled, systemProperties );
+        URL hostManagerUrl = buildHostManagerUrl( url, isHttpdEnabled );
 
         // Create an object to store all the information about this cluster
         ClusterAddressInfo clusterInfo = new ClusterAddressInfo(
-                activeHeadNodeUrl,
+                url,
                 systemProperties,
-                rankURLs,
+                new ArrayList<>(),
                 clusterHostnames,
                 hostManagerUrl
         );
@@ -7331,96 +7540,101 @@ public abstract class GPUdbBase implements AutoCloseable {
      */
     private synchronized void processUrls( List<URL> urls ) throws GPUdbException {
 
-        // The very first time we sleep, if at all, will be for one minute
-        int parseUrlsReattemptWaitInterval = 60_000;
+        // The wait before the first retry, doubled after each; every wait is
+        // capped at the time left before the connection attempt time-out
+        long reattemptWaitMs = 60_000;
 
         // We need to keep an eye on the clock (do NOT use
         // System.currentTimeMillis() as that often gets adjusted by the
         // operating system)
-        long startTime = System.nanoTime();
+        final long startTime = System.nanoTime();
 
-        // Try to parse the URLs for a preset amount of time (in case the
-        // first attempt fails)
-        boolean keepTrying = true;
-        while ( keepTrying ) {
+        while ( true ) {
             try {
                 // Parse the URLs (a single attempt)
                 GPUdbLogger.debug_with_info( "Attempting to parse the user-given URLs: " + urls.toString() );
                 this.processClusterInformationForAllUrls( urls );
                 GPUdbLogger.debug_with_info( "Processed the cluster URLs successfully: " + this.hostAddresses.toString() );
                 return; // one successful attempt is all we need
-            } catch (GPUdbHostnameRegexFailureException ex) {
-
-                List<URL> acceptedUrls =
-                        AddressResolution.urlsAcceptedByHostnameRegex( urls, this.hostnameRegex );
-
-                if ( acceptedUrls.isEmpty() ) {
-                    throw new GPUdbException(
-                            "Could not connect to any working Kinetica server due to hostname regex mismatch"
-                            + " (given URLs: " + urls.toString() + "): the pattern <"
-                            + this.hostnameRegex.pattern() + "> matches no address the server advertises"
-                            + " and none of the given URLs either; " + ex.getMessage()
-                    );
-                }
-
-                // If the hostname regex eliminates all server-advertised URLs,
-                // but matches the user-given URL, fall back to degraded mode.
-                GPUdbLogger.warn( "Disabling auto-discovery & multi-head operations for this connection:"
-                                  + " the hostname regex <" + this.hostnameRegex.pattern()
-                                  + "> matches no address the server advertises, but does match "
-                                  + acceptedUrls + ", which will be used directly; " + ex.getMessage() );
-
-                this.disableAutoDiscovery = true;
-                this.processClusterInformationForAllUrls( acceptedUrls );
-                return;
-            } catch (GPUdbException ex ) {
-                if( ex instanceof GPUdbUnauthorizedAccessException ) {
+            } catch ( GPUdbException ex ) {
+                if ( ex instanceof GPUdbUnauthorizedAccessException ) {
                     GPUdbLogger.error("Got Unauthorized while communicating to server, cannot proceed ..");
                     throw ex;
                 }
 
+                // The pass that records the URLs as given has nothing left to
+                // fall back to
+                if ( this.discoveryOwed )
+                    throw ex;
+
                 GPUdbLogger.debug_with_info( "Attempt at parsing URLs failed: " + ex.getMessage() );
 
-                // If the user does not want us to retry, parse the URLs as is
-                if ( this.initialConnectionAttemptTimeoutNS == 0 ) {
-                    // Report the demotion; multi-head is being given up
-                    // because discovery failed and no retry was budgeted.
-                    GPUdbLogger.warn( "Disabling auto-discovery & multi-head operations for this connection"
-                                      + " (no retry: the initial connection attempt timeout is 0): "
-                                      + ex.getMessage() );
-                    this.disableAutoDiscovery = true;
-                } else {
-                    // Do we keep trying another time?  Has enough time passed?
-                    keepTrying = (System.nanoTime() - startTime) <= this.initialConnectionAttemptTimeoutNS;
-                    GPUdbLogger.debug_with_info( "Keep trying to parse URLs?: " + keepTrying );
-                    if ( keepTrying ) {
-                        GPUdbLogger.warn(String.format(
-                                "Attempt at parsing user given URLs %s failed; waiting for %s minute(s) before retrying",
-                                Arrays.toString( urls.toArray() ), (parseUrlsReattemptWaitInterval / 60000)
-                        ));
-                        try {
-                            // We will sleep before trying again
-                            GPUdbLogger.debug_with_info( "Sleeping for " + (parseUrlsReattemptWaitInterval / 60000) + " minutes before trying again" );
-                            Thread.sleep( parseUrlsReattemptWaitInterval );
-
-                            // The next time, we will sleep for twice as long
-                            parseUrlsReattemptWaitInterval = (2 * parseUrlsReattemptWaitInterval);
-                        } catch ( InterruptedException ex2 ) {
-                            GPUdbLogger.debug_with_info( "Sleep interrupted (" + ex2.getMessage() + "); throwing exception" );
-                            throw new GPUdbException( "Initial parsing of user given URLs interrupted: " + ex2.getMessage(), ex2 );
-                        }
-                    }
+                final long remainingMs = (this.initialConnectionAttemptTimeoutNS - (System.nanoTime() - startTime)) / 1_000_000L;
+                if ( (this.initialConnectionAttemptTimeoutNS == 0) || (remainingMs <= 0) ) {
+                    // Not knowing is not evidence:  the clusters are recorded
+                    // as given, discovery is owed, and the next probe of a
+                    // cluster acquires what it would have
+                    GPUdbLogger.warn( "Discovery did not complete and is not retried now ("
+                                      + ((this.initialConnectionAttemptTimeoutNS == 0)
+                                         ? "the initial connection attempt timeout is 0"
+                                         : "the initial connection attempt timeout has elapsed")
+                                      + "); connecting to the given URLs as given, and retrying discovery"
+                                      + " at the next probe: " + ex.getMessage() );
+                    this.discoveryOwed = true;
+                    continue;
                 }
+
+                // Wait the lesser of the interval and the time left, then try
+                // again with twice the interval
+                final long sleepMs = Math.min( reattemptWaitMs, remainingMs );
+                GPUdbLogger.warn( String.format(
+                        "Attempt at parsing user given URLs %s failed; waiting %s before retrying: %s",
+                        Arrays.toString( urls.toArray() ), describeWait( sleepMs ), ex.getMessage() ) );
+                try {
+                    Thread.sleep( sleepMs );
+                } catch ( InterruptedException ex2 ) {
+                    Thread.currentThread().interrupt();
+                    GPUdbLogger.debug_with_info( "Sleep interrupted (" + ex2.getMessage() + "); throwing exception" );
+                    throw new GPUdbException( "Initial parsing of user given URLs interrupted: " + ex2.getMessage(), ex2 );
+                }
+                reattemptWaitMs = 2 * reattemptWaitMs;
             }
         }
-
-        // We should never get here, but just in case, check that we have got
-        // at least one working URL
-        if ( getHARingSize() == 0 ) {
-            GPUdbLogger.debug_with_info( "No cluster found!" );
-            throw new GPUdbException( "Could not connect to any working Kinetica server! " + "Given URLs: " + urls.toString() );
-        }
     }   // end processUrls
+
+
+    /** A wait, in the unit that reads naturally for its length. */
+    private static String describeWait( long ms ) {
+        if ( (ms >= 60_000) && (ms % 60_000 == 0) )
+            return (ms / 60_000) + " minute(s)";
+        if ( ms >= 1_000 )
+            return String.format( "%.1f second(s)", ms / 1000.0 );
+        return ms + " ms";
+    }
+
+
+    /**
+     * Records a cluster that answered the status check but whose properties
+     * could not be read, or whose record could not be built from them, by the
+     * address it was reached at and the state the status check returned.  The
+     * connection does not start on such a cluster; the probe an arrival owes
+     * reads its properties again.
+     */
+    private void recordClusterWithoutProperties( URL url, String haStatus, boolean isUserGivenUrl,
+                                                 List<Integer> clusterIndicesOfUserGivenURLs, String reason )
+        throws GPUdbException {
+        ClusterAddressInfo clusterInfo = new ClusterAddressInfo( url, this.hostManagerPort );
+        clusterInfo.setHaStatus( haStatus );
+        clusterInfo.setPropertiesUnread( true );
+        if ( !this.primaryUrlHostname.isEmpty() && clusterInfo.doesClusterContainNode( this.primaryUrlHostname ) )
+            clusterInfo.setIsPrimaryCluster( true );
+        if ( isUserGivenUrl )
+            clusterIndicesOfUserGivenURLs.add( this.hostAddresses.size() );
+        this.hostAddresses.add( clusterInfo );
+        GPUdbLogger.warn( "Recorded the cluster at " + (isUserGivenUrl ? "user-given" : "server-known") + " URL " + url
+                          + " without its properties; the connection will not start on it, and its properties"
+                          + " are read again when a fail-over lands on it: " + reason );
+    }  // end recordClusterWithoutProperties
 
 
     /**
@@ -7435,21 +7649,34 @@ public abstract class GPUdbBase implements AutoCloseable {
      *         properties, a hostname regex that matches none of a member's
      *         addresses included
      */
-    private void queueHARingHeadNodes( Map<String, String> systemProperties, Deque<URL> urlQueue )
+    private void queueHARingHeadNodes( Map<String, String> systemProperties, Deque<URL> urlQueue,
+                                       Map<String, List<URL>> peerAlternates )
         throws GPUdbException {
 
-        List<URL> haRingHeadNodeURLs = AddressResolution.getHARingHeadNodeURLs( systemProperties, this.hostnameRegex );
-        GPUdbLogger.debug_with_info( "Got HA ring head node URLs: " + Arrays.toString(haRingHeadNodeURLs.toArray()) );
-        for (URL haUrl : haRingHeadNodeURLs) {
-            if (getIndexOfClusterContainingNode(haUrl.getHost()) == -1) {
-                // We have not encountered this cluster yet; add it to the
-                // queue of URLs to process
-                if( !urlQueue.contains(haUrl) ) {
-                    urlQueue.add( haUrl );
-                    GPUdbLogger.debug_with_info(String.format("HA ring head node URL %s not found in known clusters; adding to queue to process", haUrl.toString()));
-                }
-            } else {
-                GPUdbLogger.debug_with_info(String.format("HA ring head node URL %s found in known clusters; skipping", haUrl.toString()));
+        List<List<URL>> peers = AddressResolution.getHARingHeadNodeCandidates( systemProperties, this.hostnameRegex );
+        GPUdbLogger.debug_with_info( "Got HA ring head node URLs: " + peers );
+        // An address the ring advertises under several peers names none of
+        // them, so it cannot say a peer is known
+        final Set<String> shared = AddressResolution.hostsSharedByRingPeers( peers );
+        for ( List<URL> peer : peers ) {
+            // A peer is known by any of its own addresses, as a cluster's
+            // record carries every address advertised for its head rank
+            boolean known = false;
+            for ( URL haUrl : peer )
+                known |= !shared.contains( haUrl.getHost() )
+                         && (getIndexOfClusterContainingNode( haUrl.getHost() ) != -1);
+            if ( known ) {
+                GPUdbLogger.debug_with_info(String.format("HA ring head node URLs %s found in known clusters; skipping", peer));
+                continue;
+            }
+            // Not encountered yet:  queue its first address, and keep the rest
+            // to fall back through should that one not answer
+            URL first = peer.get( 0 );
+            if ( !urlQueue.contains( first ) ) {
+                urlQueue.add( first );
+                peerAlternates.put( first.toString(), peer.subList( 1, peer.size() ) );
+                GPUdbLogger.debug_with_info(String.format("HA ring head node URL %s not found in known clusters; adding to queue to process (alternates: %s)",
+                                                          first, peer.subList( 1, peer.size() )));
             }
         }
 
@@ -7461,6 +7688,25 @@ public abstract class GPUdbBase implements AutoCloseable {
 
 
     /**
+     * Queues the next of a ring peer's advertised addresses after the one
+     * tried did not answer, so that the peer is recorded as down only once
+     * none of them did.
+     *
+     * @return  whether another address was queued
+     */
+    private static boolean queueNextAlternate( URL tried, Deque<URL> urlQueue, Map<String, List<URL>> peerAlternates ) {
+        List<URL> rest = peerAlternates.remove( tried.toString() );
+        if ( (rest == null) || rest.isEmpty() )
+            return false;
+        URL next = rest.get( 0 );
+        peerAlternates.put( next.toString(), rest.subList( 1, rest.size() ) );
+        urlQueue.add( next );
+        GPUdbLogger.debug_with_info( "Ring peer did not answer at " + tried + "; trying it at " + next );
+        return true;
+    }  // end queueNextAlternate
+
+
+    /**
      * Parse the given list of URLs which may have, in any order, URLs
      * for head node (rank-0) or worker ranks of any number of clusters.
      * Sort it all out and save information in a list of objects each
@@ -7469,8 +7715,8 @@ public abstract class GPUdbBase implements AutoCloseable {
      * ***This method should be called from the constructor initialization
      *    method only (via processUrls, not directly)!***
      */
-    private synchronized void processClusterInformationForAllUrls(List<URL> urls )
-        throws GPUdbHostnameRegexFailureException, GPUdbException {
+    private synchronized void processClusterInformationForAllUrls( List<URL> urls )
+        throws GPUdbException {
 
         this.hostAddresses = new ArrayList<>();
 
@@ -7481,7 +7727,8 @@ public abstract class GPUdbBase implements AutoCloseable {
         ArrayDeque<URL> urlQueue = new ArrayDeque<>( urls.stream().distinct().collect(Collectors.toList()) );
 
         // If a fully qualified URL is given for the primary URL, process
-        // that, too
+        // that, too.  The hostname regex never applies to a caller-given URL,
+        // the primary included
         String primaryUrlStr = this.options.getPrimaryUrl();
 
         // Save the hostname of the primary URL (which could be an empty string)
@@ -7512,6 +7759,9 @@ public abstract class GPUdbBase implements AutoCloseable {
 
         // We will store API-discovered URLs even if we cannot communicate with
         // any server at that address (it might be temporarily down)
+        // The remaining advertised addresses of each ring peer queued, by the
+        // address queued, to fall back through should it not answer
+        Map<String, List<URL>> peerAlternates = new HashMap<>();
         int numUserGivenURLs    = urlQueue.size();
         int numProcessedURLs    = 0;
         boolean isUserGivenUrl  = true;
@@ -7556,7 +7806,7 @@ public abstract class GPUdbBase implements AutoCloseable {
             }
 
             // Skip auto-discovery of cluster information if the user says so
-            if ( this.disableAutoDiscovery ) {
+            if ( this.disableAutoDiscovery || this.discoveryOwed ) {
 
                 if ( isUserGivenUrl ) {
                     GPUdbLogger.debug_with_info(String.format(
@@ -7584,6 +7834,10 @@ public abstract class GPUdbBase implements AutoCloseable {
             // at this point in time whether it could come up later or not.
             SystemStatusResult statusResult = getSystemRunningStatus( url, false );
             if ( !statusResult.isRunning ) {
+                // A ring peer with another advertised address is tried there
+                // before being recorded as down
+                if ( !isUserGivenUrl && queueNextAlternate( url, urlQueue, peerAlternates ) )
+                    continue;
 
                 // Whether this URL has been discovered by the API or given by
                 // the user, add it to the cluster list anyway
@@ -7600,124 +7854,54 @@ public abstract class GPUdbBase implements AutoCloseable {
             // Store the HA status from the status check for use after cluster info creation
             String haStatusFromStatusCheck = statusResult.haStatus;
 
-            // Get system properties of the cluster, if can't get it, skip
-            // to the next one
+            // Get system properties of the cluster.  A cluster that answered
+            // the status check but whose properties could not be read stays in
+            // the ring, recorded by the address it was reached at with the
+            // state the status check returned:  the connection does not start
+            // on it, and the probe an arrival owes reads its properties again
             Map<String, String> systemProperties = null;
             try {
                 systemProperties = getSystemProperties( url );
             } catch ( GPUdbException ex ) {
-
-                // If this URL has been discovered by the API, then add it to
-                // the cluster list anyway
-                if ( isUserGivenUrl ) {
-                    GPUdbLogger.debug_with_info( "Skipping failed system properties lookup user-given URL: " + urlStr );
-                } else {
-                    // Create a cluster info object with just the given URL and the
-                    // host manager port in the option
-                    ClusterAddressInfo clusterInfo = new ClusterAddressInfo(url, this.hostManagerPort);
-                    this.hostAddresses.add( clusterInfo );
-                    GPUdbLogger.debug_with_info( "Added failed system properties lookup cluster with server-known URL: " + clusterInfo.toString() );
-                }
-
+                // A ring peer with another advertised address is tried
+                // there before being recorded without its properties
+                if ( !isUserGivenUrl && queueNextAlternate( url, urlQueue, peerAlternates ) )
+                    continue;
+                recordClusterWithoutProperties( url, haStatusFromStatusCheck, isUserGivenUrl, clusterIndicesOfUserGivenURLs,
+                                                "its system properties could not be read: " + ex.getMessage() );
                 continue;
             }
 
-            // Create an object to store all the information about this cluster
-            // (this could fail due to a host name regex mismatch)
-            ClusterAddressInfo clusterInfo = createClusterAddressInfo( url, systemProperties );
+            // Build this cluster's record and queue its ring peers.  A record
+            // that cannot be built costs this URL its properties, not its
+            // place in the ring:  it is recorded as one whose properties were
+            // not read, and the probe an arrival owes reads them again
+            ClusterAddressInfo clusterInfo;
+            try {
+                clusterInfo = createClusterAddressInfo( url, systemProperties );
+            } catch ( GPUdbException ex ) {
+                recordClusterWithoutProperties( url, haStatusFromStatusCheck, isUserGivenUrl, clusterIndicesOfUserGivenURLs,
+                                                "its cluster record could not be built: " + ex.getMessage() );
+                continue;
+            }
 
             // Store the HA status from the earlier status check
             clusterInfo.setHaStatus( haStatusFromStatusCheck );
 
-            // If this is a user-given URL, verify connectivity to the cluster
-            // it connects to using that cluster's known head rank URL
-            if ( isUserGivenUrl ) {
-
-                URL clusterHeadNodeUrl = clusterInfo.getActiveHeadNodeUrl();
-                
-                if (!url.equals(clusterHeadNodeUrl)) {
-
-                    // Check whether the head node is reachable, using every
-                    // server-advertised URL for it.  If not the client will
-                    // operate in degraded (head-node-only) mode.
-                    URL reachableHeadNodeUrl = resolveReachableHeadNodeUrl( systemProperties, clusterHeadNodeUrl,
-                                                                             AddressResolution.isLocalAddress( url.getHost() ) );
-
-                    if ( reachableHeadNodeUrl == null ) {
-
-                        // Don't issue a warning until a connection is attempted to this cluster.
-                        GPUdbLogger.debug_with_info(String.format(
-                                "Multi-head operations unavailable for the cluster reached via <%s>:"
-                                + " reachable with the user-given URL but not with its server-known URL <%s>",
-                                urlStr, clusterHeadNodeUrl
-                        ));
-
-                        // Record the lost capability against THIS cluster only,
-                        // keyed on the URL that does work, and carry on to the
-                        // next one.
-                        ClusterAddressInfo degraded = new ClusterAddressInfo( url, this.hostManagerPort );
-                        degraded.setHaStatus( haStatusFromStatusCheck );
-                        degraded.setMultiHeadAvailable( false );
-                        // The record keeps every address the cluster advertises
-                        // for its head rank, reachable or not:  a ring peer names
-                        // this cluster by one of them, and must find this record
-                        // rather than queue the address as a cluster of its own
-                        degraded.getHostNames().addAll( clusterInfo.getHostNames() );
-
-                        clusterIndicesOfUserGivenURLs.add( this.hostAddresses.size() );
-                        this.hostAddresses.add( degraded );
-
-                        // Queue the HA ring head nodes for processing, even
-                        // though this cluster connects in degraded mode
-                        queueHARingHeadNodes( systemProperties, urlQueue );
-                        continue;
-                    }
-    
-                    // A head rank answered, so the cluster's advertised address
-                    // space is reachable and multi-head is viable.  That is all
-                    // the probe establishes.
-                    //
-                    // It does NOT establish that what answered is this cluster.
-                    // isSystemRunning reports liveness, and a server advertising
-                    // an address that resolves elsewhere from here -- loopback, a
-                    // container bridge present on every host, a name that exists
-                    // in two namespaces -- sends the probe to a different
-                    // Kinetica, which answers exactly as the right one would.
-                    //
-                    // So the address that carries this connection stays the one
-                    // the caller gave.  It is the only address in the set with an
-                    // authority behind it: the caller asserted it, and the
-                    // cluster's own properties arrived through it.  Every other
-                    // candidate is the server's self-report, which is the thing
-                    // in question.
-                    if ( !reachableHeadNodeUrl.equals( clusterHeadNodeUrl ) ) {
-                        GPUdbLogger.debug_with_info(String.format(
-                                "Head rank did not answer at its preferred address <%s> but did at <%s>;"
-                                + " multi-head stays enabled and the connection continues through the"
-                                + " user-given URL <%s>",
-                                clusterHeadNodeUrl, reachableHeadNodeUrl, url
-                        ));
-                    }
-
-                    clusterInfo.setActiveHeadNodeUrl( url );
-                    clusterInfo.setHostManagerUrl( buildHostManagerUrl( url, AddressResolution.getIsHttpdEnabled( systemProperties ), systemProperties ) );
-                    clusterHeadNodeUrl = url;
-
-                    GPUdbLogger.debug_with_info(String.format(
-                            "Verified connectivity with user-given URL %s at server-known URL %s; adding index %s to user-given processed cluster list",
-                            urlStr, clusterHeadNodeUrl, this.hostAddresses.size()
-                    ));
-                }
-
+            if ( isUserGivenUrl )
                 clusterIndicesOfUserGivenURLs.add( this.hostAddresses.size() );
-            } // end if
-
 
             this.hostAddresses.add( clusterInfo );
 
             GPUdbLogger.debug_with_info(String.format("Added URL %s -> cluster %s", urlStr, clusterInfo.toString()));
 
-            queueHARingHeadNodes( systemProperties, urlQueue );
+            // Queue the ring's other head nodes.  A ring that cannot be read
+            // costs the peers, not this cluster
+            try {
+                queueHARingHeadNodes( systemProperties, urlQueue, peerAlternates );
+            } catch ( GPUdbException ex ) {
+                GPUdbLogger.warn( "Could not read the HA ring head nodes advertised by " + urlStr + ": " + ex.getMessage() );
+            }
         }   // end while
 
         // Check that we have got at least one working URL
@@ -7804,33 +7988,6 @@ public abstract class GPUdbBase implements AutoCloseable {
         // Randomize the URL indices taking care that the primary cluster is
         // always at the front
         initializeHAFailoverURLs();
-
-        // Announce a degraded connection exactly once, and only for the
-        // cluster we are actually going to talk to.  Per-cluster capability is
-        // discovered for the whole ring above, but a cluster we never connect
-        // to is not worth warning about; switchURL() announces one we later
-        // fail over to.
-        //
-        // Note this method can run twice for one connection: processUrls()
-        // calls it again after its catch-all disables auto-discovery, and that
-        // second pass builds every cluster bare.  This check must stay silent on
-        // that reprocess so it does not double up with the warning processUrls()
-        // already emitted -- which is also why that warning cannot be dropped in
-        // favor of this one: nothing marks a cluster degraded on that path.  The
-        // two cover different things: processUrls() reports a connection that
-        // lost discovery involuntarily, this reports one cluster that cannot do
-        // multi-head.
-        if ( !this.hostAddresses.isEmpty() ) {
-            ClusterAddressInfo activeCluster = getClusterInfo();
-            if ( (activeCluster != null) && !activeCluster.isProbeOwed()
-                    && !activeCluster.isMultiHeadAvailable() ) {
-                GPUdbLogger.warn( String.format(
-                        "Multi-head operations unavailable for the cluster being connected to <%s>:"
-                        + " its worker addresses are not reachable from this client."
-                        + "  Operations will use the head node only.",
-                        activeCluster.getActiveHeadNodeUrl() ) );
-            }
-        }
     }   // end processClusterInformationForAllUrls
 
 
@@ -8218,14 +8375,12 @@ public abstract class GPUdbBase implements AutoCloseable {
             throws SubmitException, GPUdbException {
         // Send the request to the database server head node
         URL url = getURL();
-        URL originalURL = url;
-
+        // The request's ring trip:  where it began and the switch count then,
+        // so that the fail-overs made on its behalf, and those other threads
+        // make meanwhile, are counted from the request's start rather than
+        // from each attempt
+        final RingTrip trip = startRingTrip();
         while (true) {
-            // We need a snapshot of the current state re: HA failover.  When
-            // multiple threads work on this object, we'll need to know how
-            // many times we've switched clusters *before* attempting another
-            // request submission.
-            int currentClusterSwitchCount = getNumClusterSwitches();
 
             try {
                 return submitRequest(appendPathToURL(url, endpoint), request, response, enableCompression);
@@ -8240,17 +8395,16 @@ public abstract class GPUdbBase implements AutoCloseable {
                 );
                 // Handle our special exit exception
                 try {
-                    url = switchURL( originalURL, currentClusterSwitchCount );
+                    trip.met( url + ": " + ((ex.getCause() == null) ? ex.toString() : ex.getCause().toString()) );
+                    url = switchURL( url, trip );
                     GPUdbLogger.debug_with_info( "Switched to " + url.toString() );
                 } catch (GPUdbHAUnavailableException ha_ex) {
                     // We've now tried all the HA clusters and circled back
                     // Get the original cause to propagate to the user
-                    String originalCause = (ex.getCause() == null) ? ex.toString() : ex.getCause().toString();
-                    throw new GPUdbException( originalCause + "; " + ha_ex.getMessage(), true );
+                    throw new GPUdbException( trip.causesMet() + "; " + ha_ex.getMessage(), true );
                 } catch (GPUdbFailoverDisabledException ha_ex) {
                     // Failover is disabled; return the original cause
-                    String originalCause = (ex.getCause() == null) ? ex.toString() : ex.getCause().toString();
-                    throw new GPUdbException( originalCause + "; " + ha_ex.getMessage(), true );
+                    throw new GPUdbException( trip.causesMet() + "; " + ha_ex.getMessage(), true );
                 }
             } catch (SubmitException ex) {
                 GPUdbLogger.warn(
@@ -8260,28 +8414,27 @@ public abstract class GPUdbBase implements AutoCloseable {
                 );
                 // Some error occurred during the HTTP request
                 try {
-                    url = switchURL( originalURL, currentClusterSwitchCount );
+                    trip.met( url + ": " + ((ex.getCause() == null) ? ex.toString() : ex.getCause().toString()) );
+                    url = switchURL( url, trip );
                     GPUdbLogger.debug_with_info( "Switched to " + url.toString() );
                 } catch (GPUdbHAUnavailableException ha_ex) {
                     // We've now tried all the HA clusters and circled back
                     // Get the original cause to propagate to the user
-                    String originalCause = (ex.getCause() == null) ? ex.toString() : ex.getCause().toString();
                     throw new SubmitException(
                             null,
                             ex.getRequest(),
                             ex.getRequestSize(),
-                            originalCause + "; " + ha_ex.getMessage(),
+                            trip.causesMet() + "; " + ha_ex.getMessage(),
                             ex.getCause(),
                             true
                     );
                 } catch (GPUdbFailoverDisabledException ha_ex) {
                     // Failover is disabled; return the original cause
-                    String originalCause = (ex.getCause() == null) ? ex.toString() : ex.getCause().toString();
                     throw new SubmitException(
                             null,
                             ex.getRequest(),
                             ex.getRequestSize(),
-                            originalCause + "; " + ha_ex.getMessage(),
+                            trip.causesMet() + "; " + ha_ex.getMessage(),
                             ex.getCause(),
                             true
                     );
@@ -8298,17 +8451,16 @@ public abstract class GPUdbBase implements AutoCloseable {
                 );
                 // And other random exceptions probably are also connection errors
                 try {
-                    url = switchURL( originalURL, currentClusterSwitchCount );
+                    trip.met( url + ": " + ((ex.getCause() == null) ? ex.toString() : ex.getCause().toString()) );
+                    url = switchURL( url, trip );
                     GPUdbLogger.debug_with_info( "Switched to " + url.toString() );
                 } catch (GPUdbHAUnavailableException ha_ex) {
                     // We've now tried all the HA clusters and circled back
                     // Get the original cause to propagate to the user
-                    String originalCause = (ex.getCause() == null) ? ex.toString() : ex.getCause().toString();
-                    throw new GPUdbException( originalCause + "; " + ha_ex.getMessage(), true );
+                    throw new GPUdbException( trip.causesMet() + "; " + ha_ex.getMessage(), true );
                 } catch (GPUdbFailoverDisabledException ha_ex) {
                     // Failover is disabled; return the original cause
-                    String originalCause = (ex.getCause() == null) ? ex.toString() : ex.getCause().toString();
-                    throw new GPUdbException( originalCause + "; " + ha_ex.getMessage(), true );
+                    throw new GPUdbException( trip.causesMet() + "; " + ha_ex.getMessage(), true );
                 }
             }
         } // end while
@@ -8346,14 +8498,12 @@ public abstract class GPUdbBase implements AutoCloseable {
             throws SubmitException, GPUdbException {
         // Send the request to the database server head node
         URL url = getURL();
-        URL originalURL = url;
-
+        // The request's ring trip:  where it began and the switch count then,
+        // so that the fail-overs made on its behalf, and those other threads
+        // make meanwhile, are counted from the request's start rather than
+        // from each attempt
+        final RingTrip trip = startRingTrip();
         while (true) {
-            // We need a snapshot of the current state re: HA failover.  When
-            // multiple threads work on this object, we'll need to know how
-            // many times we've switched clusters *before* attempting another
-            // request submission.
-            int currentClusterSwitchCount = getNumClusterSwitches();
 
             try {
                 return submitRequest(appendPathToURL(url, endpoint), payload, enableCompression);
@@ -8368,17 +8518,16 @@ public abstract class GPUdbBase implements AutoCloseable {
                 );
                 // Handle our special exit exception
                 try {
-                    url = switchURL( originalURL, currentClusterSwitchCount );
+                    trip.met( url + ": " + ((ex.getCause() == null) ? ex.toString() : ex.getCause().toString()) );
+                    url = switchURL( url, trip );
                     GPUdbLogger.debug_with_info( "Switched to " + url.toString() );
                 } catch (GPUdbHAUnavailableException ha_ex) {
                     // We've now tried all the HA clusters and circled back
                     // Get the original cause to propagate to the user
-                    String originalCause = (ex.getCause() == null) ? ex.toString() : ex.getCause().toString();
-                    throw new GPUdbException( originalCause + "; " + ha_ex.getMessage(), true );
+                    throw new GPUdbException( trip.causesMet() + "; " + ha_ex.getMessage(), true );
                 } catch (GPUdbFailoverDisabledException ha_ex) {
                     // Failover is disabled; return the original cause
-                    String originalCause = (ex.getCause() == null) ? ex.toString() : ex.getCause().toString();
-                    throw new GPUdbException( originalCause + "; " + ha_ex.getMessage(), true );
+                    throw new GPUdbException( trip.causesMet() + "; " + ha_ex.getMessage(), true );
                 }
             } catch (SubmitException ex) {
                 GPUdbLogger.warn(
@@ -8388,28 +8537,27 @@ public abstract class GPUdbBase implements AutoCloseable {
                 );
                 // Some error occurred during the HTTP request
                 try {
-                    url = switchURL( originalURL, currentClusterSwitchCount );
+                    trip.met( url + ": " + ((ex.getCause() == null) ? ex.toString() : ex.getCause().toString()) );
+                    url = switchURL( url, trip );
                     GPUdbLogger.debug_with_info( "Switched to " + url.toString() );
                 } catch (GPUdbHAUnavailableException ha_ex) {
                     // We've now tried all the HA clusters and circled back
                     // Get the original cause to propagate to the user
-                    String originalCause = (ex.getCause() == null) ? ex.toString() : ex.getCause().toString();
                     throw new SubmitException(
                             null,
                             ex.getRequest(),
                             ex.getRequestSize(),
-                            originalCause + "; " + ha_ex.getMessage(),
+                            trip.causesMet() + "; " + ha_ex.getMessage(),
                             ex.getCause(),
                             true
                     );
                 } catch (GPUdbFailoverDisabledException ha_ex) {
                     // Failover is disabled; return the original cause
-                    String originalCause = (ex.getCause() == null) ? ex.toString() : ex.getCause().toString();
                     throw new SubmitException(
                             null,
                             ex.getRequest(),
                             ex.getRequestSize(),
-                            originalCause + "; " + ha_ex.getMessage(),
+                            trip.causesMet() + "; " + ha_ex.getMessage(),
                             ex.getCause(),
                             true
                     );
@@ -8426,17 +8574,16 @@ public abstract class GPUdbBase implements AutoCloseable {
                 );
                 // And other random exceptions probably are also connection errors
                 try {
-                    url = switchURL( originalURL, currentClusterSwitchCount );
+                    trip.met( url + ": " + ((ex.getCause() == null) ? ex.toString() : ex.getCause().toString()) );
+                    url = switchURL( url, trip );
                     GPUdbLogger.debug_with_info( "Switched to " + url.toString() );
                 } catch (GPUdbHAUnavailableException ha_ex) {
                     // We've now tried all the HA clusters and circled back
                     // Get the original cause to propagate to the user
-                    String originalCause = (ex.getCause() == null) ? ex.toString() : ex.getCause().toString();
-                    throw new GPUdbException( originalCause + "; " + ha_ex.getMessage(), true );
+                    throw new GPUdbException( trip.causesMet() + "; " + ha_ex.getMessage(), true );
                 } catch (GPUdbFailoverDisabledException ha_ex) {
                     // Failover is disabled; return the original cause
-                    String originalCause = (ex.getCause() == null) ? ex.toString() : ex.getCause().toString();
-                    throw new GPUdbException( originalCause + "; " + ha_ex.getMessage(), true );
+                    throw new GPUdbException( trip.causesMet() + "; " + ha_ex.getMessage(), true );
                 }
             }
         } // end while
@@ -8475,14 +8622,12 @@ public abstract class GPUdbBase implements AutoCloseable {
     public String submitRequest( String endpoint, boolean enableCompression ) throws SubmitException, GPUdbException {
         // Send the request to the database server head node
         URL url = getURL();
-        URL originalURL = url;
-
+        // The request's ring trip:  where it began and the switch count then,
+        // so that the fail-overs made on its behalf, and those other threads
+        // make meanwhile, are counted from the request's start rather than
+        // from each attempt
+        final RingTrip trip = startRingTrip();
         while (true) {
-            // We need a snapshot of the current state re: HA failover.  When
-            // multiple threads work on this object, we'll need to know how
-            // many times we've switched clusters *before* attempting another
-            // request submission.
-            int currentClusterSwitchCount = getNumClusterSwitches();
 
             try {
                 return submitRequest(appendPathToURL(url, endpoint), enableCompression);
@@ -8497,17 +8642,16 @@ public abstract class GPUdbBase implements AutoCloseable {
                 );
                 // Handle our special exit exception
                 try {
-                    url = switchURL( originalURL, currentClusterSwitchCount );
+                    trip.met( url + ": " + ((ex.getCause() == null) ? ex.toString() : ex.getCause().toString()) );
+                    url = switchURL( url, trip );
                     GPUdbLogger.debug_with_info( "Switched to " + url.toString() );
                 } catch (GPUdbHAUnavailableException ha_ex) {
                     // We've now tried all the HA clusters and circled back
                     // Get the original cause to propagate to the user
-                    String originalCause = (ex.getCause() == null) ? ex.toString() : ex.getCause().toString();
-                    throw new GPUdbException( originalCause + "; " + ha_ex.getMessage(), true );
+                    throw new GPUdbException( trip.causesMet() + "; " + ha_ex.getMessage(), true );
                 } catch (GPUdbFailoverDisabledException ha_ex) {
                     // Failover is disabled; return the original cause
-                    String originalCause = (ex.getCause() == null) ? ex.toString() : ex.getCause().toString();
-                    throw new GPUdbException( originalCause + "; " + ha_ex.getMessage(), true );
+                    throw new GPUdbException( trip.causesMet() + "; " + ha_ex.getMessage(), true );
                 }
             } catch (SubmitException ex) {
                 GPUdbLogger.warn(
@@ -8517,28 +8661,27 @@ public abstract class GPUdbBase implements AutoCloseable {
                 );
                 // Some error occurred during the HTTP request
                 try {
-                    url = switchURL( originalURL, currentClusterSwitchCount );
+                    trip.met( url + ": " + ((ex.getCause() == null) ? ex.toString() : ex.getCause().toString()) );
+                    url = switchURL( url, trip );
                     GPUdbLogger.debug_with_info( "Switched to " + url.toString() );
                 } catch (GPUdbHAUnavailableException ha_ex) {
                     // We've now tried all the HA clusters and circled back
                     // Get the original cause to propagate to the user
-                    String originalCause = (ex.getCause() == null) ? ex.toString() : ex.getCause().toString();
                     throw new SubmitException(
                             null,
                             ex.getRequest(),
                             ex.getRequestSize(),
-                            originalCause + "; " + ha_ex.getMessage(),
+                            trip.causesMet() + "; " + ha_ex.getMessage(),
                             ex.getCause(),
                             true
                     );
                 } catch (GPUdbFailoverDisabledException ha_ex) {
                     // Failover is disabled; return the original cause
-                    String originalCause = (ex.getCause() == null) ? ex.toString() : ex.getCause().toString();
                     throw new SubmitException(
                             null,
                             ex.getRequest(),
                             ex.getRequestSize(),
-                            originalCause + "; " + ha_ex.getMessage(),
+                            trip.causesMet() + "; " + ha_ex.getMessage(),
                             ex.getCause(),
                             true
                     );
@@ -8555,17 +8698,16 @@ public abstract class GPUdbBase implements AutoCloseable {
                 );
                 // And other random exceptions probably are also connection errors
                 try {
-                    url = switchURL( originalURL, currentClusterSwitchCount );
+                    trip.met( url + ": " + ((ex.getCause() == null) ? ex.toString() : ex.getCause().toString()) );
+                    url = switchURL( url, trip );
                     GPUdbLogger.debug_with_info( "Switched to " + url.toString() );
                 } catch (GPUdbHAUnavailableException ha_ex) {
                     // We've now tried all the HA clusters and circled back
                     // Get the original cause to propagate to the user
-                    String originalCause = (ex.getCause() == null) ? ex.toString() : ex.getCause().toString();
-                    throw new GPUdbException( originalCause + "; " + ha_ex.getMessage(), true );
+                    throw new GPUdbException( trip.causesMet() + "; " + ha_ex.getMessage(), true );
                 } catch (GPUdbFailoverDisabledException ha_ex) {
                     // Failover is disabled; return the original cause
-                    String originalCause = (ex.getCause() == null) ? ex.toString() : ex.getCause().toString();
-                    throw new GPUdbException( originalCause + "; " + ha_ex.getMessage(), true );
+                    throw new GPUdbException( trip.causesMet() + "; " + ha_ex.getMessage(), true );
                 }
             }
         } // end while
@@ -9884,8 +10026,7 @@ public abstract class GPUdbBase implements AutoCloseable {
     @Deprecated(since = "7.2.3", forRemoval = true)
     public void ping() throws GPUdbException {
         URL url = getURL();
-        URL originalURL = url;
-
+        final RingTrip trip = startRingTrip();
         while (true) {
             HttpURLConnection connection = null;
 
@@ -9926,7 +10067,8 @@ public abstract class GPUdbBase implements AutoCloseable {
                 throw ex;
             } catch (Exception ex) {
                 try {
-                    url = switchURL( originalURL, getNumClusterSwitches() );
+                    trip.met( url + ": " + ((ex.getCause() == null) ? ex.toString() : ex.getCause().toString()) );
+                    url = switchURL( url, trip );
                 } catch (GPUdbHAUnavailableException ha_ex) {
                     // We've now tried all the HA clusters and circled back
                     throw new GPUdbException(ex.getMessage(), ex, true);

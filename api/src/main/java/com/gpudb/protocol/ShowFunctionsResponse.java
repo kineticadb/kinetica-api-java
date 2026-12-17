@@ -41,7 +41,11 @@ public class ShowFunctionsResponse implements IndexedRecord {
         public static final String CAST = "cast";
         public static final String NEVER_NULL = "never_null";
         public static final String VARIES_PER_ROW = "varies_per_row";
+        public static final String WINDOW = "window";
         public static final String NONDETERMINISTIC = "nondeterministic";
+        public static final String WINDOW_ORDER_BY = "window_order_by";
+        public static final String WINDOW_FRAME = "window_frame";
+        public static final String TIME_UNIT = "time_unit";
 
         private Flags() {  }
     }

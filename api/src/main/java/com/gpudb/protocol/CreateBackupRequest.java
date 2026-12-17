@@ -94,7 +94,7 @@ public class CreateBackupRequest implements IndexedRecord {
         public static final String CATALOG = "catalog";
 
         /**
-         * <a href="../../../../../../sql-gpt/concepts/#sql-gpt-context"
+         * <a href="../../../../../../sql/sqlgpt/#data-annotation-contexts"
          * target="_top">Context(s)</a>.
          */
         public static final String CONTEXT = "context";
@@ -266,6 +266,15 @@ public class CreateBackupRequest implements IndexedRecord {
         public static final String DRY_RUN = "dry_run";
 
         /**
+         * Maximum number of file operations run at once on each rank, divided
+         * among the rank's TOMs, each of which runs at least 4. The default is
+         * not to limit them beyond the database's own concurrency. Note that
+         * thread allocation may also be limited by resource group limits, or
+         * system load. The default value is '-1'.
+         */
+        public static final String MAX_CONCURRENCY = "max_concurrency";
+
+        /**
          * Maximum number of incremental snapshots to keep. The default value
          * is '-1'.
          */
@@ -337,7 +346,7 @@ public class CreateBackupRequest implements IndexedRecord {
      *                                  external to the database.
      *                              <li>{@link BackupObjectsMap#CONTEXT
      *                                  CONTEXT}: <a
-     *                                  href="../../../../../../sql-gpt/concepts/#sql-gpt-context"
+     *                                  href="../../../../../../sql/sqlgpt/#data-annotation-contexts"
      *                                  target="_top">Context(s)</a>.
      *                              <li>{@link BackupObjectsMap#CREDENTIAL
      *                                  CREDENTIAL}: <a
@@ -470,6 +479,14 @@ public class CreateBackupRequest implements IndexedRecord {
      *                         </ul>
      *                         The default value is {@link Options#FALSE
      *                         FALSE}.
+     *                     <li>{@link Options#MAX_CONCURRENCY MAX_CONCURRENCY}:
+     *                         Maximum number of file operations run at once on
+     *                         each rank, divided among the rank's TOMs, each
+     *                         of which runs at least 4. The default is not to
+     *                         limit them beyond the database's own
+     *                         concurrency. Note that thread allocation may
+     *                         also be limited by resource group limits, or
+     *                         system load. The default value is '-1'.
      *                     <li>{@link Options#MAX_INCREMENTAL_BACKUPS_TO_KEEP
      *                         MAX_INCREMENTAL_BACKUPS_TO_KEEP}: Maximum number
      *                         of incremental snapshots to keep. The default
@@ -576,7 +593,7 @@ public class CreateBackupRequest implements IndexedRecord {
      *     <li>{@link BackupObjectsMap#CATALOG CATALOG}: Data Lake catalog that
      *         is external to the database.
      *     <li>{@link BackupObjectsMap#CONTEXT CONTEXT}: <a
-     *         href="../../../../../../sql-gpt/concepts/#sql-gpt-context"
+     *         href="../../../../../../sql/sqlgpt/#data-annotation-contexts"
      *         target="_top">Context(s)</a>.
      *     <li>{@link BackupObjectsMap#CREDENTIAL CREDENTIAL}: <a
      *         href="../../../../../../concepts/credentials/"
@@ -647,7 +664,7 @@ public class CreateBackupRequest implements IndexedRecord {
      *     <li>{@link BackupObjectsMap#CATALOG CATALOG}: Data Lake catalog that
      *         is external to the database.
      *     <li>{@link BackupObjectsMap#CONTEXT CONTEXT}: <a
-     *         href="../../../../../../sql-gpt/concepts/#sql-gpt-context"
+     *         href="../../../../../../sql/sqlgpt/#data-annotation-contexts"
      *         target="_top">Context(s)</a>.
      *     <li>{@link BackupObjectsMap#CREDENTIAL CREDENTIAL}: <a
      *         href="../../../../../../concepts/credentials/"
@@ -783,6 +800,12 @@ public class CreateBackupRequest implements IndexedRecord {
      *             <li>{@link Options#FALSE FALSE}
      *         </ul>
      *         The default value is {@link Options#FALSE FALSE}.
+     *     <li>{@link Options#MAX_CONCURRENCY MAX_CONCURRENCY}: Maximum number
+     *         of file operations run at once on each rank, divided among the
+     *         rank's TOMs, each of which runs at least 4. The default is not
+     *         to limit them beyond the database's own concurrency. Note that
+     *         thread allocation may also be limited by resource group limits,
+     *         or system load. The default value is '-1'.
      *     <li>{@link Options#MAX_INCREMENTAL_BACKUPS_TO_KEEP
      *         MAX_INCREMENTAL_BACKUPS_TO_KEEP}: Maximum number of incremental
      *         snapshots to keep. The default value is '-1'.
@@ -857,6 +880,12 @@ public class CreateBackupRequest implements IndexedRecord {
      *             <li>{@link Options#FALSE FALSE}
      *         </ul>
      *         The default value is {@link Options#FALSE FALSE}.
+     *     <li>{@link Options#MAX_CONCURRENCY MAX_CONCURRENCY}: Maximum number
+     *         of file operations run at once on each rank, divided among the
+     *         rank's TOMs, each of which runs at least 4. The default is not
+     *         to limit them beyond the database's own concurrency. Note that
+     *         thread allocation may also be limited by resource group limits,
+     *         or system load. The default value is '-1'.
      *     <li>{@link Options#MAX_INCREMENTAL_BACKUPS_TO_KEEP
      *         MAX_INCREMENTAL_BACKUPS_TO_KEEP}: Maximum number of incremental
      *         snapshots to keep. The default value is '-1'.

@@ -477,7 +477,9 @@ public class AlterTableRequest implements IndexedRecord {
         public static final String COPY_VALUES_FROM_COLUMN = "copy_values_from_column";
 
         /**
-         * When changing a column, specify new column name.
+         * When changing a column, specify new column name. The new name must
+         * differ from the column's current name and must not be the name of
+         * any existing column of the table.
          */
         public static final String RENAME_COLUMN = "rename_column";
 
@@ -990,6 +992,9 @@ public class AlterTableRequest implements IndexedRecord {
      *                         ADD_COLUMN_EXPRESSION} instead.
      *                     <li>{@link Options#RENAME_COLUMN RENAME_COLUMN}:
      *                         When changing a column, specify new column name.
+     *                         The new name must differ from the column's
+     *                         current name and must not be the name of any
+     *                         existing column of the table.
      *                     <li>{@link Options#VALIDATE_CHANGE_COLUMN
      *                         VALIDATE_CHANGE_COLUMN}: When changing a column,
      *                         validate the change before applying it (or not).
@@ -1699,7 +1704,9 @@ public class AlterTableRequest implements IndexedRecord {
      *         [DEPRECATED]  Please use {@link Options#ADD_COLUMN_EXPRESSION
      *         ADD_COLUMN_EXPRESSION} instead.
      *     <li>{@link Options#RENAME_COLUMN RENAME_COLUMN}: When changing a
-     *         column, specify new column name.
+     *         column, specify new column name. The new name must differ from
+     *         the column's current name and must not be the name of any
+     *         existing column of the table.
      *     <li>{@link Options#VALIDATE_CHANGE_COLUMN VALIDATE_CHANGE_COLUMN}:
      *         When changing a column, validate the change before applying it
      *         (or not).
@@ -1815,7 +1822,9 @@ public class AlterTableRequest implements IndexedRecord {
      *         [DEPRECATED]  Please use {@link Options#ADD_COLUMN_EXPRESSION
      *         ADD_COLUMN_EXPRESSION} instead.
      *     <li>{@link Options#RENAME_COLUMN RENAME_COLUMN}: When changing a
-     *         column, specify new column name.
+     *         column, specify new column name. The new name must differ from
+     *         the column's current name and must not be the name of any
+     *         existing column of the table.
      *     <li>{@link Options#VALIDATE_CHANGE_COLUMN VALIDATE_CHANGE_COLUMN}:
      *         When changing a column, validate the change before applying it
      *         (or not).

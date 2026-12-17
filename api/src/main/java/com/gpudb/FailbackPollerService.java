@@ -1,5 +1,6 @@
 package com.gpudb;
 
+import java.lang.ref.WeakReference;
 import java.net.URL;
 import java.util.HashMap;
 import java.util.concurrent.TimeUnit;
@@ -8,6 +9,22 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import com.gpudb.GPUdbBase.FailbackOptions;
 
+/**
+ * Polls the primary cluster after a fail-over and moves the connection back
+ * once the primary is running, not draining, and answering queries.
+ *
+ * <p>One poll is made per polling interval, whatever the previous poll's
+ * outcome: an error ends the poll, never the wait.  The poller stops when the
+ * fail-back has happened, when the client is closed, or when the client has
+ * been dropped without being closed.
+ *
+ * <p>The poller never keeps the client alive.  It holds the client through
+ * {@link #db()}, a weak reference, and strongly only for the duration of one
+ * poll; a poll that finds the client gone stops the poller.  A strong
+ * reference from the polling thread would make the client reachable for as
+ * long as the poller ran, and the poller would run until the client went
+ * away.
+ */
 class FailbackPollerService {
 
     private static final String HA_STATUS_KEY = "ha_status";
@@ -15,11 +32,12 @@ class FailbackPollerService {
     private static final String HA_STATUS_DRAINED_VALUE_DRAINING = "draining";
 
     static final int DEFAULT_TERMINATION_TIMEOUT = 5;  // Value in secs
-    private final GPUdbBase gpudb;
+
+    private final WeakReference<GPUdbBase> dbRef;
     private final URL primaryURL;
     private final long pollingIntervalMs;
     private volatile boolean isRunning = false;
-    private Thread pollerThread;
+    private volatile Thread pollerThread;
     private final Object lock = new Object(); // To synchronize start/stop/restart operations
 
     private static final ObjectMapper JSON_MAPPER = new ObjectMapper();
@@ -29,9 +47,17 @@ class FailbackPollerService {
     }
 
     public FailbackPollerService(GPUdbBase gpudb, long pollingInterval, TimeUnit timeUnit) {
-        this.gpudb = gpudb;
+        this.dbRef = new WeakReference<>(gpudb);
         this.primaryURL = gpudb.getPrimaryUrl();
         this.pollingIntervalMs = timeUnit.toMillis(pollingInterval);
+    }
+
+    /**
+     * The client this poller serves, or {@code null} once the application has
+     * dropped it.  The caller holds the result for one poll at most.
+     */
+    GPUdbBase db() {
+        return this.dbRef.get();
     }
 
     // Start the poller thread
@@ -44,33 +70,11 @@ class FailbackPollerService {
 
             GPUdbLogger.debug_with_info("Starting the poller...");
             this.isRunning = true;
-            
-            // Create a daemon thread for polling
-            this.pollerThread = new Thread(() -> {
-                try {
-                    while (this.isRunning) {
-                        try {
-                            GPUdbLogger.debug_with_info("Polling...");
-                            if (poll()) {
-                                this.gpudb.failBackToPrimaryCluster();
-                                GPUdbLogger.debug_with_info("Poll successful. Stopping the poller...");
-                                stop(); // Stop if polling operation is successful
-                                break;
-                            }
-                            // Sleep for the polling interval
-                            Thread.sleep(this.pollingIntervalMs);
-                        } catch (InterruptedException ie) {
-                            Thread.currentThread().interrupt();
-                            break;
-                        } catch (Exception e) {
-                            handleException(e);
-                        }
-                    }
-                } catch (Exception e) {
-                    GPUdbLogger.error("Error in poller thread: " + e.getMessage());
-                }
-            });
-            
+
+            // Create a daemon thread for polling.  The lambda captures this
+            // poller, never the client.
+            this.pollerThread = new Thread(this::run);
+
             // Set as daemon thread so it doesn't prevent JVM shutdown
             this.pollerThread.setDaemon(true);
             this.pollerThread.setName("FailbackPoller-Thread");
@@ -78,23 +82,74 @@ class FailbackPollerService {
         }
     }
 
+    private void run() {
+        while (this.isRunning) {
+            boolean failedBack = false;
+            // Held strongly for this poll only, and let go before the wait:
+            // the slot is cleared explicitly, since a reference left in it
+            // would keep the client reachable for as long as the thread lived
+            GPUdbBase db = null;
+            try {
+                db = db();
+                if (db == null) {
+                    GPUdbLogger.debug_with_info("The client was dropped; stopping the poller");
+                    break;
+                }
+                GPUdbLogger.debug_with_info("Polling...");
+                if (poll(db)) {
+                    db.failBackToPrimaryCluster();
+                    failedBack = true;
+                }
+            } catch (Exception e) {
+                handleException(e);
+            } finally {
+                db = null;
+            }
+
+            if (failedBack) {
+                GPUdbLogger.debug_with_info("Poll successful. Stopping the poller...");
+                break;
+            }
+
+            // One poll per interval, whatever the poll's outcome
+            try {
+                Thread.sleep(this.pollingIntervalMs);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        // Stopped from the inside:  mark it so, without waiting on this thread
+        synchronized (this.lock) {
+            if (this.pollerThread == Thread.currentThread()) {
+                this.isRunning = false;
+                this.pollerThread = null;
+            }
+        }
+    }
+
     // Method to do the actual polling
-    private boolean poll() {
-        boolean kineticaRunning = this.gpudb.isKineticaRunning(this.primaryURL); // Tests the availability of the primary URL
+    private boolean poll(GPUdbBase gpudb) {
+        boolean kineticaRunning = gpudb.isKineticaRunning(this.primaryURL); // Tests the availability of the primary URL
         GPUdb db = null;
 
         // If preliminary running test checks out, acquire a database connection
         if (kineticaRunning) {
-            GPUdb.Options mainOptions = this.gpudb.getOptions();
+            // The poller's connection carries what the client's does:  its
+            // credentials and OAuth token, its TLS settings, and its custom
+            // HTTP headers -- a deployment that needs a header on every
+            // request would otherwise never fail back
+            GPUdb.Options mainOptions = gpudb.getOptions();
             GPUdb.Options options = new GPUdb.Options();
             options.setDisableAutoDiscovery(true);
             options.setDisableFailover(true);
-            options.setUsername(this.gpudb.getUsername());
-            options.setPassword(this.gpudb.getPassword());
+            options.setUsername(gpudb.getUsername());
+            options.setPassword(gpudb.getPassword());
             options.setOauthToken(mainOptions.getOauthToken());
-            options.setBypassSslCertCheck(this.gpudb.getBypassSslCertCheck());
+            options.setBypassSslCertCheck(gpudb.getBypassSslCertCheck());
             options.setTrustStoreFilePath(mainOptions.getTrustStoreFilePath());
             options.setTrustStorePassword(mainOptions.getTrustStorePassword());
+            options.setHttpHeaders(mainOptions.getHttpHeaders());
 
             try {
                 db = new GPUdb(this.primaryURL, options);
@@ -117,7 +172,7 @@ class FailbackPollerService {
             String statusJsonString = null;
             try {
                 statusJsonString = GPUdbBase.ownRead( () -> primary.showSystemStatus(new HashMap<>()) ).getStatusMap().get(HA_STATUS_KEY);
-    
+
                 if (HA_STATUS_DRAINED_VALUE_DRAINING.equals(JSON_MAPPER.readTree( statusJsonString ).get(HA_STATUS_DRAINED_KEY).textValue())) {
                     GPUdbLogger.debug_with_info(String.format("Kinetica running on primary cluster at [%s], but HA queues are still draining", this.primaryURL.toString()));
                     kineticaRunning = false;
@@ -155,10 +210,10 @@ class FailbackPollerService {
         long timeCheck = System.currentTimeMillis();
         try (GPUdbSqlIterator<Record> si = primary.query("SELECT " + timeCheck)) {
             if (si.size() != 1) {
-                GPUdbLogger.debug_with_info(String.format("Kinetica running on primary cluster at [%s], but query check failed to return expected result count--instead [%d]", this.primaryURL.toString(), si.size()));
+                GPUdbLogger.debug_with_info(String.format("Kinetica running on primary cluster at [%s], but query check failed to return expected result count--expected 1, got %d", this.primaryURL.toString(), si.size()));
                 return false;
             } else if (si.iterator().next().getLong(0) != timeCheck) {
-                GPUdbLogger.debug_with_info(String.format("Kinetica running on primary cluster at [%s], but query check failed to return expected result--instead [%d] != [%d]", this.primaryURL.toString(), si.iterator().next().getLong(0), timeCheck));
+                GPUdbLogger.debug_with_info(String.format("Kinetica running on primary cluster at [%s], but query check failed to return expected result--expected %d, got %d", this.primaryURL.toString(), timeCheck, si.iterator().next().getLong(0)));
                 return false;
             }
             return true;
@@ -183,16 +238,21 @@ class FailbackPollerService {
 
             GPUdbLogger.debug_with_info("Stopping the poller...");
             this.isRunning = false;
-            
+
             // Interrupt the thread to wake it up if it's sleeping
-            if (this.pollerThread != null) {
-                this.pollerThread.interrupt();
-                
-                // Give the thread some time to terminate naturally
-                try {
-                    this.pollerThread.join(TimeUnit.SECONDS.toMillis(DEFAULT_TERMINATION_TIMEOUT));
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
+            Thread thread = this.pollerThread;
+            if (thread != null) {
+                thread.interrupt();
+
+                // Give the thread some time to terminate naturally -- unless
+                // this is that thread stopping itself, which cannot wait on
+                // its own end
+                if (thread != Thread.currentThread()) {
+                    try {
+                        thread.join(TimeUnit.SECONDS.toMillis(DEFAULT_TERMINATION_TIMEOUT));
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
                 }
                 this.pollerThread = null;
             }

@@ -135,6 +135,15 @@ public class CreateTypeRequest implements IndexedRecord {
         public static final String UUID = "uuid";
 
         /**
+         * Valid only for 'string' columns.  It represents a 128-bit hash, such
+         * as the result of ki_hash().  Values are written as exactly 32 hex
+         * digits, most significant byte first, with no prefix; in an
+         * expression a hash is written as 0x followed by the 32 hex digits.
+         * Internally, it is stored as 16 bytes.
+         */
+        public static final String HASH = "hash";
+
+        /**
          * Valid only for 'string' columns.  It represents a SQL type
          * NUMERIC(19, 4) data type.  There can be up to 15 digits before the
          * decimal point and up to four digits in the fractional part.  The
@@ -472,6 +481,14 @@ public class CreateTypeRequest implements IndexedRecord {
      *                            'string' columns.  It represents an uuid data
      *                            type. Internally, it is stored as a 128-bit
      *                            integer.
+     *                        <li>{@link Properties#HASH HASH}: Valid only for
+     *                            'string' columns.  It represents a 128-bit
+     *                            hash, such as the result of ki_hash().
+     *                            Values are written as exactly 32 hex digits,
+     *                            most significant byte first, with no prefix;
+     *                            in an expression a hash is written as 0x
+     *                            followed by the 32 hex digits.  Internally,
+     *                            it is stored as 16 bytes.
      *                        <li>{@link Properties#DECIMAL DECIMAL}: Valid
      *                            only for 'string' columns.  It represents a
      *                            SQL type NUMERIC(19, 4) data type.  There can
@@ -773,6 +790,12 @@ public class CreateTypeRequest implements IndexedRecord {
      *     <li>{@link Properties#UUID UUID}: Valid only for 'string' columns.
      *         It represents an uuid data type. Internally, it is stored as a
      *         128-bit integer.
+     *     <li>{@link Properties#HASH HASH}: Valid only for 'string' columns.
+     *         It represents a 128-bit hash, such as the result of ki_hash().
+     *         Values are written as exactly 32 hex digits, most significant
+     *         byte first, with no prefix; in an expression a hash is written
+     *         as 0x followed by the 32 hex digits.  Internally, it is stored
+     *         as 16 bytes.
      *     <li>{@link Properties#DECIMAL DECIMAL}: Valid only for 'string'
      *         columns.  It represents a SQL type NUMERIC(19, 4) data type.
      *         There can be up to 15 digits before the decimal point and up to
@@ -957,6 +980,12 @@ public class CreateTypeRequest implements IndexedRecord {
      *     <li>{@link Properties#UUID UUID}: Valid only for 'string' columns.
      *         It represents an uuid data type. Internally, it is stored as a
      *         128-bit integer.
+     *     <li>{@link Properties#HASH HASH}: Valid only for 'string' columns.
+     *         It represents a 128-bit hash, such as the result of ki_hash().
+     *         Values are written as exactly 32 hex digits, most significant
+     *         byte first, with no prefix; in an expression a hash is written
+     *         as 0x followed by the 32 hex digits.  Internally, it is stored
+     *         as 16 bytes.
      *     <li>{@link Properties#DECIMAL DECIMAL}: Valid only for 'string'
      *         columns.  It represents a SQL type NUMERIC(19, 4) data type.
      *         There can be up to 15 digits before the decimal point and up to

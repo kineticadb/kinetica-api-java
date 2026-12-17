@@ -37,6 +37,7 @@ final class AddressResolution {
     static final String SYSTEM_PROPERTIES_RESPONSE_ENABLE_HTTPD        = "conf.enable_httpd_proxy";
     static final String SYSTEM_PROPERTIES_RESPONSE_ENABLE_MH           = "conf.enable_worker_http_servers";
     static final String SYSTEM_PROPERTIES_RESPONSE_NUM_HOSTS           = "conf.number_of_hosts";
+    static final String SYSTEM_PROPERTIES_RESPONSE_NUM_RANKS           = "conf.number_of_ranks";
     static final String SYSTEM_PROPERTIES_RESPONSE_HEAD_NODE_URLS      = "conf.ha_ring_head_nodes_full";
     // A semicolon-separated list of rank URL entries for the cluster; each
     // entry is either an admin-configured URL or a list of host interface URLs.
@@ -57,10 +58,8 @@ final class AddressResolution {
      * has published for a host's host manager.  All-or-none across hosts and
      * unique per host, so where it is set at all it is a complete table.
      */
-    static final String SYSTEM_PROPERTIES_RESPONSE_HM_PUBLIC_URL        = "conf.host%d_host_manager_public_url";
 
     //The port the host manager listens on.
-    static final String SYSTEM_PROPERTIES_RESPONSE_HM_PORT              = "conf.hm_http_port";
     static final String SYSTEM_PROPERTIES_RESPONSE_TRUE                = "TRUE";
 
 
@@ -126,76 +125,6 @@ final class AddressResolution {
         }
 
         return isMultiHeadEnabled;
-    }
-
-
-    /**
-     * The host manager address the deployment publishes for the host that
-     * {@code headNodeUrl} names, or null where none is published.
-     *
-     * <p>Matched by host rather than by index, because what is held here is an
-     * address while the property is indexed by host number.
-     *
-     * @param systemProperties  the cluster's properties, as reported by
-     *                          {@code /show/system/properties}; null yields null
-     * @param headNodeUrl       the address whose host's entry is wanted; null
-     *                          yields null
-     *
-     * @return  the published address for that host, or null where the property
-     *          is unset, unparsable, or set for other hosts only
-     */
-    static URL publishedHostManagerUrl( Map<String, String> systemProperties, URL headNodeUrl ) {
-
-        if ( (systemProperties == null) || (headNodeUrl == null) )
-            return null;
-
-        final int hostCount = getIntProperty( systemProperties, SYSTEM_PROPERTIES_RESPONSE_NUM_HOSTS, 0 );
-
-        for ( int host = 0; host < hostCount; ++host ) {
-            final String value = systemProperties.get(
-                    String.format( SYSTEM_PROPERTIES_RESPONSE_HM_PUBLIC_URL, host ) );
-
-            if ( (value == null) || value.trim().isEmpty() )
-                continue;
-
-            try {
-                final URL candidate = new URL( value.trim() );
-
-                if ( candidate.getHost().equals( headNodeUrl.getHost() ) )
-                    return candidate;
-            } catch ( MalformedURLException ex ) {
-                GPUdbLogger.debug_with_info( "Ignoring malformed published host manager URL <"
-                                             + value + ">: " + ex.getMessage() );
-            }
-        }
-
-        return null;
-    }  // end publishedHostManagerUrl
-
-
-    /** A non-negative integer property, or the given default. */
-    private static int getIntProperty( Map<String, String> systemProperties, String key, int fallback ) {
-        try {
-            return Integer.parseInt( systemProperties.get( key ).trim() );
-        } catch ( Exception ex ) {
-            return fallback;
-        }
-    }
-
-
-    /**
-     * The host manager port the deployment reports, or {@code fallback}.
-     *
-     * @param systemProperties  the cluster's properties; null yields the fallback
-     * @param fallback          the port to use where the property is absent or
-     *                          not a number -- normally the caller's configured
-     *                          port, which is why this is not defaulted here
-     *
-     * @return  the reported port, or {@code fallback}
-     */
-    static int publishedHostManagerPort( Map<String, String> systemProperties, int fallback ) {
-        return (systemProperties == null) ? fallback
-                : getIntProperty( systemProperties, SYSTEM_PROPERTIES_RESPONSE_HM_PORT, fallback );
     }
 
 
@@ -774,17 +703,26 @@ final class AddressResolution {
      *
      * @return the rank's candidates, deduplicated, highest intent first
      */
-    static List<URL> orderRankCandidateUrls( List<URL> advertised, List<URL> privateUrls, List<URL> enumerated ) {
+    static List<URL> orderRankCandidateUrls( List<URL> advertised, List<URL> privateUrls, List<URL> enumerated,
+                                             Collection<String> enumeratedAddresses ) {
 
+        // The membership test is against the addresses as the server listed
+        // them, not against the URLs built from them:  an address that could
+        // not be built into a URL is still an enumerated interface, and an
+        // IPv6 literal is bracketed once built, so a comparison of built hosts
+        // would miss both
         final Set<String> enumeratedHosts = new HashSet<>();
-        for ( URL url : enumerated )
-            enumeratedHosts.add( url.getHost() );
+        for ( String address : enumeratedAddresses ) {
+            final String bare = bareHost( address );
+            if ( !bare.isEmpty() )
+                enumeratedHosts.add( bare );
+        }
 
         final List<URL> configuredAdvertised = new ArrayList<>();
         final List<URL> discoveredAdvertised = new ArrayList<>();
 
         for ( URL url : advertised ) {
-            if ( enumeratedHosts.contains( url.getHost() ) )
+            if ( enumeratedHosts.contains( bareHost( url.getHost() ) ) )
                 discoveredAdvertised.add( url );
             else
                 configuredAdvertised.add( url );
@@ -803,6 +741,28 @@ final class AddressResolution {
 
         return ordered;
     }  // end orderRankCandidateUrls
+
+    /** A host as the server lists it:  trimmed, and without the brackets a URL puts round an IPv6 literal. */
+    static String bareHost( String host ) {
+        if ( host == null )
+            return "";
+        String bare = host.trim();
+        if ( bare.startsWith( "[" ) && bare.endsWith( "]" ) )
+            bare = bare.substring( 1, bare.length() - 1 );
+        return bare;
+    }  // end bareHost
+
+    /** One rank's enumerated addresses as listed, split on the comma, empties dropped. */
+    static List<String> splitAddresses( String field ) {
+        final List<String> addresses = new ArrayList<>();
+        if ( field == null )
+            return addresses;
+        for ( String address : field.split( "," ) ) {
+            if ( !address.trim().isEmpty() )
+                addresses.add( address.trim() );
+        }
+        return addresses;
+    }  // end splitAddresses
 
 
     /**
@@ -1011,6 +971,31 @@ final class AddressResolution {
      * @return per-rank candidate addresses, empty where the server advertises
      *         no rank addresses at all
      */
+    /**
+     * The rank bound:  {@code conf.number_of_ranks} where the server reports
+     * it as a count, otherwise the length of the advertised list.
+     */
+    static int rankCountOrListLength( Map<String, String> systemProperties, int listLength ) {
+        final String value = systemProperties.get( SYSTEM_PROPERTIES_RESPONSE_NUM_RANKS );
+        if ( (value == null) || value.trim().isEmpty() )
+            return listLength;
+        try {
+            final int count = Integer.parseInt( value.trim(), 10 );
+            if ( count < 0 )
+                return listLength;
+            if ( count < listLength )
+                GPUdbLogger.debug_with_info( String.format(
+                        "%s names %d ranks but %d are advertised; keeping the %d advertised",
+                        SYSTEM_PROPERTIES_RESPONSE_NUM_RANKS, count, listLength, listLength ) );
+            return Math.max( count, listLength );
+        } catch ( NumberFormatException ex ) {
+            GPUdbLogger.debug_with_info( String.format( "Unparsable entry for '%s' (%s); using the advertised list's length",
+                                                        SYSTEM_PROPERTIES_RESPONSE_NUM_RANKS, value ) );
+            return listLength;
+        }
+    }  // end rankCountOrListLength
+
+
     static List<List<URL>> extractRankCandidateUrls( Map<String, String> systemProperties ) {
 
         final List<List<URL>> candidates = new ArrayList<>();
@@ -1039,7 +1024,16 @@ final class AddressResolution {
 
         final boolean useHttps = SYSTEM_PROPERTIES_RESPONSE_TRUE.equalsIgnoreCase( systemProperties.get( SYSTEM_PROPERTIES_RESPONSE_USE_HTTPS ) );
 
-        for ( int i = 0; i < advertisedFields.length; ++i ) {
+        // The rank bound is the server's count where it gives one, never the
+        // length of a list:  a removed trailing rank compacts away from the
+        // advertised list, and the count still names its slot
+        final int rankCount = rankCountOrListLength( systemProperties, advertisedFields.length );
+
+        for ( int i = 0; i < rankCount; ++i ) {
+            if ( i >= advertisedFields.length ) {
+                candidates.add( null );   // a slot the count names and the list does not:  a removed rank
+                continue;
+            }
 
             // Handle removed ranks.  Keep an empty slot for the rank so that
             // this list's indices stay aligned with the rank numbering.  The
@@ -1061,7 +1055,8 @@ final class AddressResolution {
                     useHttps
             );
 
-            candidates.add( orderRankCandidateUrls( advertised, privateUrls, enumerated ) );
+            candidates.add( orderRankCandidateUrls( advertised, privateUrls, enumerated,
+                                                    splitAddresses( getRankSlotField( ipsFields, i ) ) ) );
         }
 
         return candidates;
@@ -1080,7 +1075,6 @@ final class AddressResolution {
      *
      * @throws GPUdbBase.GPUdbHostnameRegexFailureException  if a rank had usable addresses
      *                                             and the regex rejected all of them
-     * @throws GPUdbException                      if a rank advertised nothing usable
      */
     static List<URL> selectRankUrls( List<List<URL>> candidates, Pattern hostnameRegex )
         throws GPUdbBase.GPUdbHostnameRegexFailureException, GPUdbException {
@@ -1102,6 +1096,21 @@ final class AddressResolution {
             // routing needs a concrete address from the moment a connection is
             // established, which precedes the first capability probe.  The rest
             // are retained so that probing can re-select.
+            if ( retained.isEmpty() ) {
+                final List<URL> advertised = candidates.get( rankURLs.size() );
+                if ( (advertised != null) && !advertised.isEmpty() ) {
+                    GPUdbLogger.warn( "Multi-head operations disabled for this cluster: the hostname regex <"
+                                      + hostnameRegex.pattern() + "> matches no address of " + rankLabel( rankURLs.size() )
+                                      + " among " + advertised + ".  Requests will go through the head node." );
+                    return new ArrayList<>();
+                }
+                // The addresses are rank-indexed, so the rest cannot be used
+                // without this one; the cluster is reached through its head node
+                GPUdbLogger.warn( "Multi-head operations disabled for this cluster: it advertises no usable"
+                                  + " address for " + rankLabel( rankURLs.size() ) + ".  Requests will go"
+                                  + " through the head node." );
+                return new ArrayList<>();
+            }
             GPUdbLogger.debug_with_info( "Keeping rank URL: " + retained.get( 0 ) );
             rankURLs.add( retained.get( 0 ) );
         }
@@ -1128,7 +1137,6 @@ final class AddressResolution {
      *
      * @throws GPUdbBase.GPUdbHostnameRegexFailureException  if a rank had usable addresses
      *                                             and the regex rejected all of them
-     * @throws GPUdbException                      if a rank advertised nothing usable
      */
     static List<List<URL>> retainMatchingRankCandidateUrls( List<List<URL>> candidates, Pattern hostnameRegex )
         throws GPUdbBase.GPUdbHostnameRegexFailureException, GPUdbException {
@@ -1150,15 +1158,28 @@ final class AddressResolution {
             // regex was given.  Reported as an ordinary failure so that the
             // connection degrades rather than being refused for a cause the
             // regex did not create.
-            if ( rankCandidates.isEmpty() )
-                throw new GPUdbException( "No valid IP/hostname found for " + rankLabel( i ) );
+            if ( rankCandidates.isEmpty() ) {
+                // Nothing usable for this rank:  kept as an empty entry, which
+                // leaves multi-head unavailable for the cluster rather than
+                // failing the connection -- the server validates addresses for
+                // non-emptiness only, so this arrives through ordinary
+                // misconfiguration
+                GPUdbLogger.debug_with_info( "No valid IP/hostname found for " + rankLabel( i ) );
+                retainedByRank.add( rankCandidates );
+                continue;
+            }
 
             final List<URL> retained = filterUrlsByHostnameRegex( rankCandidates, hostnameRegex, "rank URL" );
 
             // Every candidate reaching the filter was usable, so an empty result
             // means the regex is genuinely why nothing was found.
+            // A rank none of whose addresses the pattern matches is left with
+            // no address, which leaves multi-head unavailable for the cluster;
+            // the connection continues through the caller's URL.  It is
+            // never a failure, and never falls back to an unmatched address.
             if ( retained.isEmpty() )
-                throw new GPUdbBase.GPUdbHostnameRegexFailureException( "No valid matching IP/hostname found for " + rankLabel( i ) );
+                GPUdbLogger.debug_with_info( "No address of " + rankLabel( i ) + " matches the hostname regex <"
+                                             + hostnameRegex.pattern() + ">: " + rankCandidates );
 
             retainedByRank.add( retained );
         }
@@ -1291,8 +1312,32 @@ final class AddressResolution {
     static List<URL> getHARingHeadNodeURLs( Map<String, String> systemProperties,
                                                    Pattern hostnameRegex )
         throws GPUdbBase.GPUdbHostnameRegexFailureException, GPUdbException {
+        final List<URL> firstOfEach = new ArrayList<>();
+        for ( List<URL> peer : getHARingHeadNodeCandidates( systemProperties, hostnameRegex ) )
+            firstOfEach.add( peer.get( 0 ) );
+        return firstOfEach;
+    }  // getHARingHeadNodeURLs
 
-        List<URL> haRingHeadNodeURLs = new ArrayList<>();
+
+    /**
+     * Every head-node address advertised for each peer of the HA ring that the
+     * hostname regex retains, in the order to try them:  those naming a single
+     * host first, then those naming a host that appears under more than one
+     * peer.  A peer whose first address does not answer is tried at the next,
+     * rather than recorded as down on the strength of one address; a peer
+     * advertised at no usable address at all is skipped with a warning.
+     *
+     * @return one non-empty list per peer, in the ring's order; empty where no
+     *         ring is set up
+     *
+     * @throws GPUdbBase.GPUdbHostnameRegexFailureException  if a peer had usable addresses
+     *                                             and the regex rejected all of them
+     */
+    static List<List<URL>> getHARingHeadNodeCandidates( Map<String, String> systemProperties,
+                                                        Pattern hostnameRegex )
+        throws GPUdbBase.GPUdbHostnameRegexFailureException, GPUdbException {
+
+        List<List<URL>> haRingHeadNodeURLs = new ArrayList<>();
 
         // First, find out if the database has a high-availability ring set up
         String is_ha_enabled_str = systemProperties.get( ShowSystemPropertiesResponse.PropertyMap.CONF_ENABLE_HA );
@@ -1315,26 +1360,99 @@ final class AddressResolution {
 
                     // Nothing usable was advertised for this cluster, whether or
                     // not a regex was given.
-                    if ( clusterCandidates.isEmpty() )
-                        throw new GPUdbException("No matching IP/hostname found for cluster with head node URLs " + haRingHeadNodeUrlLists[i] );
+                    if ( clusterCandidates.isEmpty() ) {
+                        // A peer advertised at nothing usable is skipped, with
+                        // the rest of the ring still queued:  the server
+                        // validates these entries for non-emptiness only
+                        GPUdbLogger.warn( "Skipping an HA ring peer advertised at no usable address: <"
+                                          + haRingHeadNodeUrlLists[i] + ">" );
+                        continue;
+                    }
 
                     final List<URL> retained = filterUrlsByHostnameRegex( clusterCandidates, hostnameRegex, "head node URL" );
 
                     // Every candidate reaching the filter was usable, so an empty
                     // result means the regex is genuinely why nothing was found.
-                    if ( retained.isEmpty() )
-                        throw new GPUdbBase.GPUdbHostnameRegexFailureException(String.format(
-                                "No matching IP/hostname found for cluster with head node URLs %s (given hostname regex %s)",
-                                haRingHeadNodeUrlLists[i], hostnameRegex));
+                    if ( retained.isEmpty() ) {
+                        GPUdbLogger.warn( String.format(
+                                "Skipping an HA ring peer advertised at no address the hostname regex <%s> accepts: <%s>",
+                                hostnameRegex.pattern(), haRingHeadNodeUrlLists[i] ) );
+                        continue;
+                    }
 
-                    GPUdbLogger.debug_with_info( "Keeping head node URL: " + retained.get( 0 ) );
-                    haRingHeadNodeURLs.add( retained.get( 0 ) );
+                    GPUdbLogger.debug_with_info( "Keeping head node URLs: " + retained );
+                    haRingHeadNodeURLs.add( retained );
                 }   // end for
+
+                // A host advertised under more than one peer identifies none
+                // of them; such addresses are tried last for every peer
+                final int[] peerIndex = new int[ haRingHeadNodeURLs.size() ];
+                for ( int i = 0; i < peerIndex.length; ++i )
+                    peerIndex[i] = i;
+                final Set<String> nonIdentifying = getNonIdentifyingHosts( haRingHeadNodeURLs, peerIndex );
+                for ( int i = 0; i < haRingHeadNodeURLs.size(); ++i )
+                    haRingHeadNodeURLs.set( i, orderUrlsByUniqueHostsFirst( haRingHeadNodeURLs.get( i ), nonIdentifying ) );
             }   // end if
         }   // nothing to do if this property isn't returned or is empty
 
         return haRingHeadNodeURLs;
-    }  // getHARingHeadNodeURLs
+    }  // getHARingHeadNodeCandidates
+
+
+    /**
+     * Every host advertised for a cluster's head rank, before any regex or
+     * reachability choice:  each usable host in every host's public URL list,
+     * and the host of every head-rank candidate.  A cluster's record carries
+     * them all, so that a ring naming the cluster by any of them -- its
+     * second public address, or a head-rank alternate a regex or a probe
+     * passed over -- resolves to the record already made rather than to a
+     * second record, down.
+     *
+     * @return the hosts, possibly empty; nothing here throws, since the record
+     *         is built from the properties that could be read
+     */
+    static Set<String> advertisedHosts( Map<String, String> systemProperties ) {
+        final Set<String> hosts = new HashSet<>();
+        int numHosts;
+        try {
+            numHosts = Integer.parseInt( systemProperties.get( SYSTEM_PROPERTIES_RESPONSE_NUM_HOSTS ).trim(), 10 );
+        } catch ( Exception ex ) {
+            numHosts = 0;
+        }
+        for ( int i = 0; i < numHosts; ++i ) {
+            final String publicUrls = systemProperties.get( String.format( "conf.host%s_public_urls", i ) );
+            if ( publicUrls == null )
+                continue;
+            for ( String entry : publicUrls.split( "," ) ) {
+                final String host = hostOf( entry );
+                if ( hasUsableHostText( host ) )
+                    hosts.add( host );
+            }
+        }
+        try {
+            final List<List<URL>> candidates = extractRankCandidateUrls( systemProperties );
+            if ( !candidates.isEmpty() && (candidates.get( 0 ) != null) )
+                for ( URL candidate : candidates.get( 0 ) )
+                    hosts.add( candidate.getHost() );
+        } catch ( Exception ex ) {
+            GPUdbLogger.debug_with_info( "No head-rank candidates to record as advertised hosts: " + ex.getMessage() );
+        }
+        return hosts;
+    }  // end advertisedHosts
+
+
+    /**
+     * The hosts the ring list advertises under more than one peer, which
+     * identify none of them:  a container bridge gateway that is the same on
+     * every machine, say.  A record carries such a host, but recognizing a
+     * peer by it would make every later peer look like one already known.
+     */
+    static Set<String> hostsSharedByRingPeers( List<List<URL>> peers ) {
+        final int[] peerIndex = new int[ peers.size() ];
+        for ( int i = 0; i < peerIndex.length; ++i )
+            peerIndex[i] = i;
+        return getNonIdentifyingHosts( peers, peerIndex );
+    }  // end hostsSharedByRingPeers
 
 
 }

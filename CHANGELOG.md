@@ -2,6 +2,91 @@
 
 ## Version 7.2
 
+### Version 7.2.3.35 - 2026-12-17
+
+#### Changed
+-   The host manager URL is now derived from the head node's URL; the server's
+    `conf.host<i>_host_manager_public_url` and `conf.hm_http_port` parameters
+    are no longer used.
+-   A cluster's multi-head capability is now re-assessed when that cluster is
+    re-assessed (fail-over, fail-back, rank addition/removal, etc.), in the case
+    that multi-head was disabled initially due to auto-discovery failure.
+-   The hostname regex now applies to server-advertised addresses only.  If none
+    match, the cluster will be head-node-only through the user-given URL.
+-   A cluster's worker rank addresses are now (re)established each time the
+    client connects or fails over to that cluster, not at discovery.
+-   A running cluster whose properties cannot be read at connect -- or whose
+    record cannot be built from them -- is now kept in the ring at the
+    user-given URL; the connection starts on a live cluster whose properties
+    were read.
+-   Auto-discovered HA cluster head nodes are now connected to using the URLs
+    from the HA ring nodes system property of user-given clusters, instead of
+    using the URLs that those clusters advertise for themselves.
+-   A `BulkInserter` or `RecordRetriever` in degraded mode now returns to its
+    worker ranks if a later check finds them live, on that cluster or on one
+    failed over to.
+-   The initial connection attempt time-out parameter marks the time of the
+    final discovery retry; no back-off wait period will exceed it and retry.
+-   A worker list supplied to a `BulkInserter` or `RecordRetriever` is now kept
+    until the connection moves to another cluster.
+-   The warning for a worker rank that answers on none of its addresses now
+    lists them.
+
+#### Deprecated
+-   `Options.setClusterReconnectCount()` and `getClusterReconnectCount()`; no
+    effect since 7.1.9.
+
+#### Fixed
+-   A `BulkInserter` whose inserts fail with 500s or time-outs when failing
+    over no longer fails over without end.
+-   A `RecordRetriever` whose lookups fail with 500s or time-outs when failing
+    over no longer fails over without end.
+-   A failed request's last fail-over will no longer land on a cluster it had
+    already tried.
+-   A `BulkInserter` sending through the head node -- on a replicated table,
+    or with multi-head disabled -- no longer keeps sending to the cluster the
+    connection failed over or back from.
+-   A connection whose discovery failed at connect will no longer stay on a
+    cluster in draining status when auto-discovery and fail-over are both
+    enabled.
+-   Multi-head is now disabled if a usable address for any worker rank can't be
+    determined instead of failing the connection to the cluster entirely.
+-   Multi-head can no longer be turned on for a cluster whose advertised head
+    address was unreachable, but whose worker ranks were later found to be live.
+-   TLS host-name verification failure when a server's advertised head address
+    was used instead of the user-given one.
+-   Auto-discovery failure with an initial connection attempt time-out set
+    returning the wrong error.
+-   The fail-back poller re-polling immediately when a poll errored out.
+-   The fail-back poller did not set the user-specified HTTP headers that may be
+    required in a proxy or gateway setup and thus fail to fail back.
+-   The fail-back poller keeping the main client alive if the main client was
+    terminated without calling `close()`.
+-   An HA ring peer advertised at several addresses was tried at one only,
+    the first the hostname regex accepted, and recorded as down if that one
+    did not answer.  Every accepted address is now tried, and an address
+    that several peers advertise -- a container bridge gateway that is the
+    same on every machine, say -- is tried last, since it cannot name one
+    of them.  A peer advertised at no usable address at all, which previously
+    failed discovery of the whole ring, is skipped with a warning.
+-   A client connected through a proxy or an alias probed the worker ranks
+    on the head node's host in advertised order on every refresh:  the alias
+    was taken as that host's preferred address although no rank was
+    advertised under it, and no address that answered could replace it.  The
+    first rank address that answers is now preferred, as on every other host.
+-   Allowed the user-given primary URL to match the user-given head node URL,
+    not just the server-advertised one, for determining fail-back cluster.
+-   An HA ring naming a cluster by its second public address, or by a head
+    rank address the hostname regex or a probe had passed over, recorded the
+    cluster a second time, as down.  A cluster's record now carries every
+    address advertised for its head rank, so the ring finds the record
+    already made; an address the ring advertises under several peers does not
+    count, since it names none of them.
+
+#### Notes
+-   Check CHANGELOG-FUNCTIONS.md for endpoint related changes.
+
+
 ### Version 7.2.3.34 - 2026-12-04
 
 #### Fixed

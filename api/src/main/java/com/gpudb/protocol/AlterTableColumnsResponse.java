@@ -173,9 +173,11 @@ public class AlterTableColumnsResponse implements IndexedRecord {
      * table. Each request is a map that includes 'column_name', 'action' and
      * the options specific for the action. Note that the same options as in
      * alter table requests but in the same map as the column name and the
-     * action. For example:
-     * [{'column_name':'col_1','action':'change_column','rename_column':'col_2'},{'column_name':'col_1','action':'add_column',
-     * 'type':'int','default_value':'1'}].
+     * action. A column added or renamed in the request cannot take the name of
+     * a column the table already has, even one that another change in the same
+     * request deletes or renames. For example:
+     * [{'column_name':'col_1','action':'change_column','rename_column':'col_2'},{'column_name':'col_3','action':'add_column',
+     * 'column_type':'int','column_default_value':'1'}].
      *
      * @return The current value of {@code columnAlterations}.
      */
@@ -188,9 +190,11 @@ public class AlterTableColumnsResponse implements IndexedRecord {
      * table. Each request is a map that includes 'column_name', 'action' and
      * the options specific for the action. Note that the same options as in
      * alter table requests but in the same map as the column name and the
-     * action. For example:
-     * [{'column_name':'col_1','action':'change_column','rename_column':'col_2'},{'column_name':'col_1','action':'add_column',
-     * 'type':'int','default_value':'1'}].
+     * action. A column added or renamed in the request cannot take the name of
+     * a column the table already has, even one that another change in the same
+     * request deletes or renames. For example:
+     * [{'column_name':'col_1','action':'change_column','rename_column':'col_2'},{'column_name':'col_3','action':'add_column',
+     * 'column_type':'int','column_default_value':'1'}].
      *
      * @param columnAlterations  The new value for {@code columnAlterations}.
      *
